@@ -1,6 +1,8 @@
+import logging
+
 import pytest
 
-from app.core.logging import mask_personal_info
+from app.core.logging import configure_logging, mask_personal_info
 
 
 @pytest.mark.parametrize(
@@ -15,3 +17,21 @@ from app.core.logging import mask_personal_info
 )
 def test_mask_personal_info(text, expected):
     assert mask_personal_info(text) == expected
+
+
+def test_access_log_hides_query_string(caplog):
+    configure_logging()
+    logger = logging.getLogger("uvicorn.access")
+
+    with caplog.at_level(logging.INFO, logger="uvicorn.access"):
+        logger.info(
+            '%s - "%s %s HTTP/%s" %d',
+            "127.0.0.1:1",
+            "GET",
+            "/api/v1/conversations/search?q=01012345678",
+            "1.1",
+            200,
+        )
+
+    assert "/api/v1/conversations/search" in caplog.text
+    assert "01012345678" not in caplog.text

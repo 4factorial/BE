@@ -1,0 +1,29 @@
+from datetime import datetime
+from uuid import UUID
+
+from app.schemas.chat import Question
+from app.schemas.common import CamelModel
+
+
+class QuestionRequest(CamelModel):
+    question: Question
+
+
+class ConversationSummary(CamelModel):
+    id: UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChatTurnResponse(CamelModel):
+    id: int
+    question: str
+    answer: str
+    sources: list[str]
+    gen_time: int
+    created_at: datetime
+
+
+class StartedConversation(ConversationSummary):
+    turn: ChatTurnResponse

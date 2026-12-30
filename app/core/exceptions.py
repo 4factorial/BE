@@ -3,6 +3,8 @@ from enum import StrEnum
 
 class ErrorCode(StrEnum):
     MALFORMED_REQUEST = "COMMON_MALFORMED_REQUEST"
+    UNAUTHORIZED = "COMMON_UNAUTHORIZED"
+    FORBIDDEN = "COMMON_FORBIDDEN"
     NOT_FOUND = "COMMON_NOT_FOUND"
     METHOD_NOT_ALLOWED = "COMMON_METHOD_NOT_ALLOWED"
     VALIDATION_FAILED = "COMMON_VALIDATION_FAILED"
@@ -18,6 +20,18 @@ class AppError(Exception):
     def __init__(self, message: str | None = None) -> None:
         self.message = message or self.message
         super().__init__(self.message)
+
+
+class UnauthorizedError(AppError):
+    status_code = 401
+    code = ErrorCode.UNAUTHORIZED
+    message = "로그인이 필요합니다."
+
+
+class ForbiddenError(AppError):
+    status_code = 403
+    code = ErrorCode.FORBIDDEN
+    message = "권한이 없습니다."
 
 
 class NotFoundError(AppError):

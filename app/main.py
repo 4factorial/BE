@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.api import chat, health, notices
+from app.api import admin, auth, chat, conversations, health, notices
 from app.api.exception_handlers import register_exception_handlers
 from app.core.config import settings
 from app.core.database import create_engine
@@ -39,12 +39,15 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type"],
     )
     register_exception_handlers(app)
     app.include_router(chat.router)
+    app.include_router(conversations.router)
     app.include_router(notices.router)
+    app.include_router(auth.router)
+    app.include_router(admin.router)
     app.include_router(health.router)
     return app
 
