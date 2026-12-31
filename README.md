@@ -17,7 +17,7 @@
 | --- | --- |
 | `POST /api/chat` | 질문 답변 (심사용). 대화를 저장하지 않는다 |
 | `POST /api/v1/conversations` | 첫 질문으로 대화방 생성, 답변 반환. `board`로 검색 범위 선택 |
-| `GET /api/v1/conversations` | 내 대화방 목록 (최근 대화순) |
+| `GET /api/v1/conversations?cursor=&size=` | 내 대화방 목록 (최근 대화순, 커서 방식) |
 | `GET /api/v1/conversations/search?q=` | 내 대화방 검색 (제목·질문·답변) |
 | `GET /api/v1/conversations/bookmarks` | 북마크한 내 대화방 목록 (최근 대화순) |
 | `PATCH /api/v1/conversations/{conversationId}` | 대화방 북마크 설정·취소 (`isBookmarked`) |
@@ -49,6 +49,7 @@
 - 대화방 질문의 `board`는 `general`(일반공지)이나 `academic`(학사공지)이다. 생략하거나 `null`이면 전체 공지에서 찾는다. `/api/chat`은 항상 전체에서 찾는다.
 - 대화방 질문의 답변을 기다리는 중에 클라이언트가 연결을 끊으면(정지 버튼, 새로고침) AI 호출을 취소하고 질문과 답변을 저장하지 않는다. `/api/chat`에는 적용하지 않는다.
 - 로그인 없이 쓰는 대화의 주인은 `visitor_id_<임의 값>` 쿠키로 구분한다. 서버가 대화방 API의 첫 호출에 발급하고 브라우저를 닫으면 사라진다. 여러 탭이 동시에 접속해 쿠키가 둘 이상 생기면 모두 같은 방문자로 본다. 프론트는 페이지를 열 때 `GET /api/v1/conversations`를 먼저 부르고, `/api`를 프론트 주소 아래로 프록시하고 `/api/...` 상대 경로로 호출한다.
+- 대화방 목록은 커서 방식이다. 첫 요청은 `cursor` 없이 보내고, 응답의 `nextCursor`를 다음 요청의 `cursor`로 그대로 넘긴다. `nextCursor`가 `null`이면 마지막이다. `size`는 기본 20, 1~100이다. 대화방 검색, 북마크 목록, 대화 목록, 공지 목록은 `page`·`size` 방식이다.
 - 나머지 API와 모든 오류 응답은 `code`, `message`, `data` 형식이다. `/health`의 정상 응답은 예외다.
 
 ## 구조

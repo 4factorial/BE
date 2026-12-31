@@ -4,11 +4,11 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Path, Query, Request
-from pydantic import StringConstraints
+from pydantic import AfterValidator, StringConstraints
 
 from app.api.dependencies import ConversationServiceDep, NowDep, OwnerDep
 from app.core.exceptions import RequestCancelledError
-from app.schemas.common import BaseResponse, Page
+from app.schemas.common import BaseResponse, CursorPage, Page
 from app.schemas.conversation import (
     BookmarkRequest,
     ChatTurnResponse,
@@ -16,10 +16,18 @@ from app.schemas.conversation import (
     QuestionRequest,
     StartedConversation,
 )
+from app.services.conversation_service import decode_cursor
+
+
+def _check_cursor(cursor: str) -> str:
+    decode_cursor(cursor)
+    return cursor
+
 
 ConversationId = Annotated[UUID, Path(alias="conversationId")]
 PageNumber = Annotated[int, Query(ge=0)]
 PageSize = Annotated[int, Query(ge=1, le=100)]
+Cursor = Annotated[str, AfterValidator(_check_cursor)]
 Keyword = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100), Query()
 ]
@@ -41,9 +49,12 @@ async def start_conversation(
 
 @router.get("")
 async def list_conversations(
-    owner: OwnerDep, service: ConversationServiceDep, page: PageNumber = 0, size: PageSize = 20
-) -> BaseResponse[Page[ConversationSummary]]:
-    return BaseResponse(data=await service.list_conversations(owner, page, size))
+    owner: OwnerDep,
+    service: ConversationServiceDep,
+    cursor: Annotated[Cursor | None, Query(description="이전 응답의 `nextCursor`")] = None,
+    size: PageSize = 20,
+) -> BaseResponse[CursorPage[ConversationSummary]]:
+    return BaseResponse(data=await service.list_conversations(owner, cursor, size))
 
 
 @router.get("/search")
@@ -54,7 +65,7 @@ async def search_conversations(
     page: PageNumber = 0,
     size: PageSize = 20,
 ) -> BaseResponse[Page[ConversationSummary]]:
-    return BaseResponse(data=await service.list_conversations(owner, page, size, q))
+    return BaseResponse(data=await service.find_conversations(owner, page, size, q))
 
 
 @router.get("/bookmarks")
@@ -62,7 +73,7 @@ async def list_bookmarks(
     owner: OwnerDep, service: ConversationServiceDep, page: PageNumber = 0, size: PageSize = 20
 ) -> BaseResponse[Page[ConversationSummary]]:
     return BaseResponse(
-        data=await service.list_conversations(owner, page, size, bookmarked_only=True)
+        data=await service.find_conversations(owner, page, size, bookmarked_only=True)
     )
 
 
