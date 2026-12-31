@@ -37,6 +37,17 @@ class ConversationRepository:
         )
         return await self._session.scalar(statement) is not None
 
+    async def set_bookmark(
+        self, owner: Owner, conversation_id: UUID, is_bookmarked: bool
+    ) -> Conversation | None:
+        statement = (
+            update(Conversation)
+            .where(Conversation.id == conversation_id, _is_owned_by(owner))
+            .values(is_bookmarked=is_bookmarked)
+            .returning(Conversation)
+        )
+        return await self._session.scalar(statement)
+
     async def delete(self, owner: Owner, conversation_id: UUID) -> bool:
         statement = (
             delete(Conversation)
@@ -53,16 +64,27 @@ class ConversationRepository:
         )
         return len((await self._session.scalars(statement)).all())
 
-    async def count(self, owner: Owner, keyword: str | None = None) -> int:
-        statement = select(func.count()).select_from(Conversation).where(*_filters(owner, keyword))
+    async def count(
+        self, owner: Owner, keyword: str | None = None, bookmarked_only: bool = False
+    ) -> int:
+        statement = (
+            select(func.count())
+            .select_from(Conversation)
+            .where(*_filters(owner, keyword, bookmarked_only))
+        )
         return await self._session.scalar(statement) or 0
 
     async def list_recent(
-        self, owner: Owner, offset: int, limit: int, keyword: str | None = None
+        self,
+        owner: Owner,
+        offset: int,
+        limit: int,
+        keyword: str | None = None,
+        bookmarked_only: bool = False,
     ) -> Sequence[Conversation]:
         statement = (
             select(Conversation)
-            .where(*_filters(owner, keyword))
+            .where(*_filters(owner, keyword, bookmarked_only))
             .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
             .offset(offset)
             .limit(limit)
@@ -125,8 +147,10 @@ def _is_owned_by(owner: Owner) -> ColumnElement[bool]:
     return Conversation.visitor_id.in_(owner.visitor_ids)
 
 
-def _filters(owner: Owner, keyword: str | None) -> list[ColumnElement[bool]]:
+def _filters(owner: Owner, keyword: str | None, bookmarked_only: bool) -> list[ColumnElement[bool]]:
     filters = [_is_owned_by(owner)]
+    if bookmarked_only:
+        filters.append(Conversation.is_bookmarked)
     if keyword is not None:
         has_matching_turn = (
             select(ChatTurn.id)

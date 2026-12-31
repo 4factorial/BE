@@ -1,6 +1,8 @@
 from datetime import datetime
 from uuid import UUID
 
+from pydantic import StrictBool
+
 from app.schemas.chat import Question
 from app.schemas.common import CamelModel
 
@@ -9,9 +11,14 @@ class QuestionRequest(CamelModel):
     question: Question
 
 
+class BookmarkRequest(CamelModel):
+    is_bookmarked: StrictBool
+
+
 class ConversationSummary(CamelModel):
     id: UUID
     title: str
+    is_bookmarked: bool
     created_at: datetime
     updated_at: datetime
 

@@ -28,11 +28,13 @@ class FakeConversationRepository:
         self.conversations = []
         self.turns = []
 
-    def _owned(self, owner, keyword=None):
+    def _owned(self, owner, keyword=None, bookmarked_only=False):
         return [
             c
             for c in reversed(self.conversations)
-            if c.visitor_id in owner.visitor_ids and (keyword is None or keyword in c.title)
+            if c.visitor_id in owner.visitor_ids
+            and (keyword is None or keyword in c.title)
+            and (c.is_bookmarked or not bookmarked_only)
         ]
 
     async def create(self, owner, title):
@@ -40,11 +42,19 @@ class FakeConversationRepository:
             id=uuid4(),
             visitor_id=owner.visitor_ids[0],
             title=title,
+            is_bookmarked=False,
             created_at=NOW,
             updated_at=NOW,
         )
         self.conversations.append(conversation)
         return conversation
+
+    async def set_bookmark(self, owner, conversation_id, is_bookmarked):
+        for conversation in self._owned(owner):
+            if conversation.id == conversation_id:
+                conversation.is_bookmarked = is_bookmarked
+                return conversation
+        return None
 
     async def delete(self, owner, conversation_id):
         if not await self.exists(owner, conversation_id):
@@ -55,11 +65,11 @@ class FakeConversationRepository:
     async def exists(self, owner, conversation_id):
         return any(c.id == conversation_id for c in self._owned(owner))
 
-    async def count(self, owner, keyword=None):
-        return len(self._owned(owner, keyword))
+    async def count(self, owner, keyword=None, bookmarked_only=False):
+        return len(self._owned(owner, keyword, bookmarked_only))
 
-    async def list_recent(self, owner, offset, limit, keyword=None):
-        return self._owned(owner, keyword)[offset : offset + limit]
+    async def list_recent(self, owner, offset, limit, keyword=None, bookmarked_only=False):
+        return self._owned(owner, keyword, bookmarked_only)[offset : offset + limit]
 
     async def add_turn(self, conversation_id, question, answer, sources, gen_time):
         if all(c.id != conversation_id for c in self.conversations):
@@ -116,7 +126,8 @@ def test_first_question_creates_conversation(start, session):
     assert response.status_code == 201
     assert response.json()["code"] == "SUCCESS"
     data = response.json()["data"]
-    assert set(data) == {"id", "title", "createdAt", "updatedAt", "turn"}
+    assert set(data) == {"id", "title", "isBookmarked", "createdAt", "updatedAt", "turn"}
+    assert data["isBookmarked"] is False
     assert data["title"] == "교내 공모전 알려줘"
     assert data["createdAt"] == "2026-12-18T15:00:00+09:00"
     turn = data["turn"]
@@ -179,6 +190,54 @@ def test_other_visitor_cannot_see_or_ask(client, start, rag_client):
     assert {r.json()["code"] for r in responses} == {"COMMON_NOT_FOUND"}
     assert client.get(PATH, headers=other).json()["data"]["content"] == []
     assert rag_client.calls == []
+
+
+def test_bookmark_can_be_set_and_cancelled(client, start, visitor, session):
+    marked, other = (start(title).json()["data"]["id"] for title in ("북마크할 방", "다른 방"))
+    commits = session.commits
+
+    def bookmark(is_bookmarked):
+        return client.patch(
+            f"{PATH}/{marked}", json={"isBookmarked": is_bookmarked}, headers=visitor
+        )
+
+    def bookmarks():
+        return client.get(f"{PATH}/bookmarks", headers=visitor).json()["data"]
+
+    assert bookmarks()["content"] == []
+
+    for _ in range(2):
+        response = bookmark(True)
+        assert response.status_code == 200
+        assert response.json()["data"] == {
+            "id": marked,
+            "title": "북마크할 방",
+            "isBookmarked": True,
+            "createdAt": "2026-12-18T15:00:00+09:00",
+            "updatedAt": "2026-12-18T15:00:00+09:00",
+        }
+    assert session.commits == commits + 2
+    assert [c["id"] for c in bookmarks()["content"]] == [marked]
+    assert bookmarks()["totalElements"] == 1
+    listed = client.get(PATH, headers=visitor).json()["data"]["content"]
+    assert {c["id"]: c["isBookmarked"] for c in listed} == {marked: True, other: False}
+
+    assert bookmark(False).json()["data"]["isBookmarked"] is False
+    assert bookmarks()["content"] == []
+
+
+def test_other_visitor_cannot_bookmark_or_see_bookmarks(client, start, visitor):
+    path = f"{PATH}/{start().json()['data']['id']}"
+    other = {"Cookie": f"visitor_id={uuid4()}"}
+    client.patch(path, json={"isBookmarked": True}, headers=visitor)
+
+    response = client.patch(path, json={"isBookmarked": False}, headers=other)
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "COMMON_NOT_FOUND"
+    assert client.get(f"{PATH}/bookmarks", headers=other).json()["data"]["content"] == []
+    own = client.get(f"{PATH}/bookmarks", headers=visitor).json()["data"]
+    assert own["totalElements"] == 1
 
 
 def test_delete_conversation(client, start, visitor, session):
@@ -295,7 +354,7 @@ async def test_conversation_survives_late_first_response_of_other_tab(
 ):
     arrived, released = asyncio.Event(), asyncio.Event()
 
-    async def count_after_release(owner, keyword=None):
+    async def count_after_release(owner, keyword=None, bookmarked_only=False):
         arrived.set()
         await released.wait()
         return 0
@@ -365,6 +424,11 @@ def test_failed_first_question_does_not_issue_cookie(client, repository):
         ("GET", f"/search?q={'a' * 101}", None, "/q"),
         ("GET", "?size=101", None, "/size"),
         ("GET", "/abc/turns", None, "/conversationId"),
+        ("GET", "/bookmarks?size=101", None, "/size"),
+        ("PATCH", "/abc", {"isBookmarked": True}, "/conversationId"),
+        ("PATCH", f"/{uuid4()}", {}, "/isBookmarked"),
+        ("PATCH", f"/{uuid4()}", {"isBookmarked": None}, "/isBookmarked"),
+        ("PATCH", f"/{uuid4()}", {"isBookmarked": "true"}, "/isBookmarked"),
     ],
 )
 def test_invalid_input_returns_422(client, repository, visitor, method, path, json, pointer):
@@ -381,7 +445,7 @@ def test_database_down_returns_503(client_without_database, visitor):
     assert response.json()["code"] == "COMMON_SERVICE_UNAVAILABLE"
 
 
-@pytest.mark.parametrize("method", ["POST", "DELETE"])
+@pytest.mark.parametrize("method", ["POST", "PATCH", "DELETE"])
 def test_browser_may_call_from_allowed_origin(client, method):
     response = client.options(
         PATH,

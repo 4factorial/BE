@@ -21,6 +21,7 @@ HTTP_ERRORS = {
 FIELD_ERRORS = {
     "missing": ("required", "필수 입력값입니다."),
     "string_type": ("invalid_type", "문자열이어야 합니다."),
+    "bool_type": ("invalid_type", "true 또는 false여야 합니다."),
     "int_parsing": ("invalid_type", "정수여야 합니다."),
     "string_too_short": ("too_short", "{min_length}자 이상이어야 합니다."),
     "string_too_long": ("too_long", "{max_length}자 이하여야 합니다."),
