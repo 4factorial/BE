@@ -1,0 +1,395 @@
+import asyncio
+from datetime import datetime, timedelta
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.dependencies import get_conversation_repository, get_session
+from app.core.clock import KST
+from app.main import app
+from app.models import ChatTurn, Conversation
+
+NOW = datetime(2026, 12, 18, 15, 0, tzinfo=KST)
+PATH = "/api/v1/conversations"
+
+
+class FakeSession:
+    def __init__(self):
+        self.commits = 0
+
+    async def commit(self):
+        self.commits += 1
+
+
+class FakeConversationRepository:
+    def __init__(self):
+        self.conversations = []
+        self.turns = []
+
+    def _owned(self, owner, keyword=None):
+        return [
+            c
+            for c in reversed(self.conversations)
+            if c.visitor_id in owner.visitor_ids and (keyword is None or keyword in c.title)
+        ]
+
+    async def create(self, owner, title):
+        conversation = Conversation(
+            id=uuid4(),
+            visitor_id=owner.visitor_ids[0],
+            title=title,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        self.conversations.append(conversation)
+        return conversation
+
+    async def delete(self, owner, conversation_id):
+        if not await self.exists(owner, conversation_id):
+            return False
+        self.conversations = [c for c in self.conversations if c.id != conversation_id]
+        return True
+
+    async def exists(self, owner, conversation_id):
+        return any(c.id == conversation_id for c in self._owned(owner))
+
+    async def count(self, owner, keyword=None):
+        return len(self._owned(owner, keyword))
+
+    async def list_recent(self, owner, offset, limit, keyword=None):
+        return self._owned(owner, keyword)[offset : offset + limit]
+
+    async def add_turn(self, conversation_id, question, answer, sources, gen_time):
+        if all(c.id != conversation_id for c in self.conversations):
+            return None
+        turn = ChatTurn(
+            id=len(self.turns) + 1,
+            conversation_id=conversation_id,
+            question=question,
+            answer=answer,
+            sources=sources,
+            gen_time=gen_time,
+            created_at=NOW + timedelta(minutes=len(self.turns)),
+        )
+        self.turns.append(turn)
+        return turn
+
+    async def count_turns(self, conversation_id):
+        return len([t for t in self.turns if t.conversation_id == conversation_id])
+
+    async def list_turns(self, conversation_id, offset, limit):
+        turns = [t for t in self.turns if t.conversation_id == conversation_id]
+        return turns[offset : offset + limit]
+
+
+@pytest.fixture
+def session():
+    return FakeSession()
+
+
+@pytest.fixture
+def repository(client, session):
+    repository = FakeConversationRepository()
+    app.dependency_overrides[get_session] = lambda: session
+    app.dependency_overrides[get_conversation_repository] = lambda: repository
+    return repository
+
+
+@pytest.fixture
+def visitor():
+    return {"Cookie": f"visitor_id={uuid4()}"}
+
+
+@pytest.fixture
+def start(client, repository, visitor):
+    def _start(question="신청 가능한 공모전 알려줘"):
+        return client.post(PATH, json={"question": question}, headers=visitor)
+
+    return _start
+
+
+def test_first_question_creates_conversation(start, session):
+    response = start("  교내 공모전\n알려줘 ")
+
+    assert response.status_code == 201
+    assert response.json()["code"] == "SUCCESS"
+    data = response.json()["data"]
+    assert set(data) == {"id", "title", "createdAt", "updatedAt", "turn"}
+    assert data["title"] == "교내 공모전 알려줘"
+    assert data["createdAt"] == "2026-12-18T15:00:00+09:00"
+    turn = data["turn"]
+    assert set(turn) == {"id", "question", "answer", "sources", "genTime", "createdAt"}
+    assert turn["answer"] == "신청할 수 있습니다."
+    assert turn["sources"] == ["https://example.com/notices/1"]
+    assert session.commits == 1
+
+
+def test_next_question_is_added_and_listed_in_order(client, start, visitor, rag_client):
+    conversation_id = start("첫 질문").json()["data"]["id"]
+
+    response = client.post(
+        f"{PATH}/{conversation_id}/turns", json={"question": "둘째 질문"}, headers=visitor
+    )
+    turns = client.get(f"{PATH}/{conversation_id}/turns", headers=visitor)
+
+    assert response.status_code == 201
+    assert response.json()["data"]["question"] == "둘째 질문"
+    assert [t["question"] for t in turns.json()["data"]["content"]] == ["첫 질문", "둘째 질문"]
+    assert turns.json()["data"]["totalElements"] == 2
+    assert [question for question, _ in rag_client.calls] == ["첫 질문", "둘째 질문"]
+
+
+def test_ai_failure_is_saved_as_fallback_answer(start, rag_client):
+    rag_client.error = RuntimeError()
+
+    response = start("공모전은 언제까지야?")
+
+    assert response.status_code == 201
+    assert "교내 공모전 참가자 모집" in response.json()["data"]["turn"]["answer"]
+
+
+def test_list_and_search(client, start, visitor):
+    start("공모전 일정")
+    start("장학금 신청")
+
+    listed = client.get(PATH, headers=visitor).json()["data"]
+    found = client.get(f"{PATH}/search", params={"q": " 장학금 "}, headers=visitor).json()["data"]
+    past_end = client.get(PATH, params={"page": 10**30}, headers=visitor)
+
+    assert [c["title"] for c in listed["content"]] == ["장학금 신청", "공모전 일정"]
+    assert [c["title"] for c in found["content"]] == ["장학금 신청"]
+    assert found["totalElements"] == 1
+    assert past_end.json()["data"]["content"] == []
+
+
+def test_other_visitor_cannot_see_or_ask(client, start, rag_client):
+    conversation_id = start().json()["data"]["id"]
+    other = {"Cookie": f"visitor_id={uuid4()}"}
+    path = f"{PATH}/{conversation_id}/turns"
+    rag_client.calls.clear()
+
+    responses = [
+        client.get(path, headers=other),
+        client.post(path, json={"question": "질문"}, headers=other),
+    ]
+
+    assert [r.status_code for r in responses] == [404, 404]
+    assert {r.json()["code"] for r in responses} == {"COMMON_NOT_FOUND"}
+    assert client.get(PATH, headers=other).json()["data"]["content"] == []
+    assert rag_client.calls == []
+
+
+def test_delete_conversation(client, start, visitor, session):
+    kept, deleted = (start(title).json()["data"]["id"] for title in ("남길 방", "지울 방"))
+    commits = session.commits
+
+    response = client.delete(f"{PATH}/{deleted}", headers=visitor)
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert session.commits == commits + 1
+    listed = client.get(PATH, headers=visitor).json()["data"]["content"]
+    assert [c["id"] for c in listed] == [kept]
+    assert client.get(f"{PATH}/{deleted}/turns", headers=visitor).status_code == 404
+    assert client.delete(f"{PATH}/{deleted}", headers=visitor).status_code == 404
+
+
+def test_other_visitor_cannot_delete(client, start, visitor):
+    conversation_id = start().json()["data"]["id"]
+
+    response = client.delete(
+        f"{PATH}/{conversation_id}", headers={"Cookie": f"visitor_id={uuid4()}"}
+    )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "COMMON_NOT_FOUND"
+    assert client.get(PATH, headers=visitor).json()["data"]["totalElements"] == 1
+
+
+def test_conversation_deleted_while_answering_returns_404(
+    client, start, visitor, repository, rag_client, monkeypatch
+):
+    conversation_id = start().json()["data"]["id"]
+    answer = rag_client.answer
+
+    async def delete_then_answer(question, today):
+        repository.conversations.clear()
+        return await answer(question, today)
+
+    monkeypatch.setattr(rag_client, "answer", delete_then_answer)
+
+    response = client.post(
+        f"{PATH}/{conversation_id}/turns", json={"question": "질문"}, headers=visitor
+    )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "COMMON_NOT_FOUND"
+
+
+@pytest.fixture
+def browser(client, repository):
+    # 방문자 쿠키가 Secure라서 https 주소여야 다음 요청에 실린다.
+    return TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
+
+
+def issued_visitor_id(response):
+    [(name, value)] = response.cookies.items()
+    assert name.startswith("visitor_id_")
+    return value
+
+
+def test_first_list_issues_session_cookie_used_by_next_requests(browser):
+    response = browser.get(PATH)
+
+    cookie = response.headers["set-cookie"]
+    visitor_id = issued_visitor_id(response)
+    assert UUID(visitor_id).version == 4
+    assert visitor_id not in response.text
+    assert all(part in cookie for part in ("HttpOnly", "Secure", "SameSite=lax", "Path=/api"))
+    assert "max-age" not in cookie.lower() and "expires" not in cookie.lower()
+
+    started = browser.post(PATH, json={"question": "첫 질문"})
+    path = f"{PATH}/{started.json()['data']['id']}"
+    listed = browser.get(PATH)
+    assert listed.json()["data"]["totalElements"] == 1
+    assert browser.get(f"{path}/turns").status_code == 200
+    assert browser.delete(path).status_code == 204
+    for later in (started, listed):
+        assert "set-cookie" not in later.headers
+    for each in (response, started, listed):
+        assert each.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("list_first", [True, False])
+async def test_two_tabs_asking_first_question_at_once_share_conversations(
+    client, repository, rag_client, list_first
+):
+    rag_client.delay_seconds = 0.05
+    # 쿠키 저장소가 하나인 클라이언트로 같은 브라우저의 두 탭을 흉내 낸다.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://testserver"
+    ) as browser:
+        if list_first:
+            await asyncio.gather(browser.get(PATH), browser.get(PATH))
+        responses = await asyncio.gather(
+            browser.post(PATH, json={"question": "첫째 탭"}),
+            browser.post(PATH, json={"question": "둘째 탭"}),
+        )
+        listed = await browser.get(PATH)
+        turns = [
+            await browser.get(f"{PATH}/{response.json()['data']['id']}/turns")
+            for response in responses
+        ]
+
+    assert [response.status_code for response in responses] == [201, 201]
+    assert listed.json()["data"]["totalElements"] == 2
+    assert [response.status_code for response in turns] == [200, 200]
+
+
+@pytest.mark.anyio
+async def test_conversation_survives_late_first_response_of_other_tab(
+    client, repository, monkeypatch
+):
+    arrived, released = asyncio.Event(), asyncio.Event()
+
+    async def count_after_release(owner, keyword=None):
+        arrived.set()
+        await released.wait()
+        return 0
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://testserver"
+    ) as browser:
+        with monkeypatch.context() as patch:
+            patch.setattr(repository, "count", count_after_release)
+            late_response = asyncio.create_task(browser.get(PATH))
+            await arrived.wait()
+        await browser.get(PATH)
+        started = await browser.post(PATH, json={"question": "첫 질문"})
+        released.set()
+        assert "set-cookie" in (await late_response).headers
+
+        listed = await browser.get(PATH)
+        turns = await browser.get(f"{PATH}/{started.json()['data']['id']}/turns")
+
+    assert listed.json()["data"]["totalElements"] == 1
+    assert turns.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Cookie": "visitor_id=abc"},
+        {"Cookie": "visitor_id=00000000-0000-0000-0000-000000000000"},
+    ],
+)
+def test_without_valid_cookie_nothing_is_visible(client, start, headers):
+    path = f"{PATH}/{start().json()['data']['id']}"
+
+    listed = client.get(PATH, headers=headers)
+    found = client.get(f"{PATH}/search", params={"q": "공모전"}, headers=headers)
+
+    for response in (listed, found):
+        assert response.status_code == 200
+        assert response.json()["data"]["content"] == []
+        assert issued_visitor_id(response)
+    assert client.get(f"{path}/turns", headers=headers).status_code == 404
+    assert client.delete(path, headers=headers).status_code == 404
+
+
+def test_first_question_without_valid_cookie_also_issues_cookie(client, repository):
+    response = client.post(PATH, json={"question": "질문"}, headers={"Cookie": "visitor_id=abc"})
+
+    assert response.status_code == 201
+    assert issued_visitor_id(response) == str(repository.conversations[0].visitor_id)
+
+
+def test_failed_first_question_does_not_issue_cookie(client, repository):
+    response = client.post(PATH, json={"question": " "})
+
+    assert response.status_code == 422
+    assert "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "json", "pointer"),
+    [
+        ("POST", "", {"question": " "}, "/question"),
+        ("POST", "", {}, "/question"),
+        ("GET", "/search", None, "/q"),
+        ("GET", "/search?q=%20", None, "/q"),
+        ("GET", f"/search?q={'a' * 101}", None, "/q"),
+        ("GET", "?size=101", None, "/size"),
+        ("GET", "/abc/turns", None, "/conversationId"),
+    ],
+)
+def test_invalid_input_returns_422(client, repository, visitor, method, path, json, pointer):
+    response = client.request(method, PATH + path, json=json, headers=visitor)
+
+    assert response.status_code == 422
+    assert [e["pointer"] for e in response.json()["data"]] == [pointer]
+
+
+def test_database_down_returns_503(client_without_database, visitor):
+    response = client_without_database.get(PATH, headers=visitor)
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "COMMON_SERVICE_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_browser_may_call_from_allowed_origin(client, method):
+    response = client.options(
+        PATH,
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert response.status_code == 200

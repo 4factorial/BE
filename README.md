@@ -1,1 +1,199 @@
-# BE
+# KAU 공지 챗봇 서버
+
+한국항공대학교 일반공지·학사공지를 바탕으로 질문에 답변과 출처 링크를 돌려주는 FastAPI 서버.
+
+공지 수집은 [crawler](https://github.com/4factorial/crawler) 레포지토리가 맡고, 두 레포지토리는 같은 PostgreSQL을 쓴다.
+
+## 기술 스택
+
+- Python 3.12, FastAPI, Pydantic v2
+- PostgreSQL + pgvector, SQLAlchemy 2 비동기(asyncpg), Alembic
+- LLM: Gemma 4 26B-A4B, 임베딩: Qwen3-Embedding-0.6B. 모두 외부 API로 호출한다
+- uv, Ruff, pytest
+- Railway (싱가포르 리전, Docker)
+
+## API
+
+| 메서드와 경로 | 용도 |
+| --- | --- |
+| `POST /api/chat` | 질문 답변 (심사용). 대화를 저장하지 않는다 |
+| `POST /api/v1/conversations` | 첫 질문으로 대화방 생성, 답변 반환 |
+| `GET /api/v1/conversations` | 내 대화방 목록 (최근 대화순) |
+| `GET /api/v1/conversations/search?q=` | 내 대화방 검색 (제목·질문·답변) |
+| `DELETE /api/v1/conversations/{conversationId}` | 대화방과 그 안의 대화 삭제 |
+| `POST /api/v1/conversations/{conversationId}/turns` | 대화방에서 이어서 질문 |
+| `GET /api/v1/conversations/{conversationId}/turns` | 대화방의 질문·답변 목록 (오래된 순) |
+| `POST /api/v1/auth/login` | 이메일·비밀번호 로그인 |
+| `POST /api/v1/auth/logout` | 로그아웃 |
+| `GET /api/v1/auth/me` | 로그인 상태 확인. 로그인하지 않았으면 `401` |
+| `DELETE /api/v1/admin/expired-conversations` | 3일 지난 익명 대화방 전부 삭제 (관리자 전용) |
+| `GET /api/v1/notices` | 공지 목록 |
+| `GET /api/v1/notices/{noticeId}` | 공지 상세 |
+| `GET /health` | 서버·DB 상태 확인 |
+
+```json
+{ "question": "일반공지에서 현재 신청 가능한 교내 공모전 알려줘" }
+```
+
+```json
+{
+  "answer": "한국어 답변. 링크는 넣지 않는다",
+  "sources": ["답변 근거로 쓴 공지의 원문 URL"],
+  "gen_time": 1250
+}
+```
+
+- 관련 공지가 없으면 `200`으로 찾지 못했다고 답하고 `sources`는 `[]`다.
+- AI 호출이 실패하거나 늦으면 DB에서 찾은 공지로 답한다. DB도 쓸 수 없을 때만 `503`이다.
+- 로그인 없이 쓰는 대화의 주인은 `visitor_id_<임의 값>` 쿠키로 구분한다. 서버가 대화방 API의 첫 호출에 발급하고 브라우저를 닫으면 사라진다. 여러 탭이 동시에 접속해 쿠키가 둘 이상 생기면 모두 같은 방문자로 본다. 프론트는 페이지를 열 때 `GET /api/v1/conversations`를 먼저 부르고, `/api`를 프론트 주소 아래로 프록시하고 `/api/...` 상대 경로로 호출한다.
+- 나머지 API와 모든 오류 응답은 `code`, `message`, `data` 형식이다. `/health`의 정상 응답은 예외다.
+
+## 구조
+
+```
+app/
+├── main.py           # 앱 생성, 라우터·예외 처리기 등록
+├── core/             # 설정, DB 연결, 로깅, 공통 예외
+├── api/              # 엔드포인트
+├── schemas/          # 요청·응답 형식
+├── services/         # 업무 흐름, AI 연동(rag_client.py)
+├── repositories/     # DB 쿼리
+├── models/           # DB 테이블
+├── analyzer/         # 새 공지 등록, AI 분석 예약 실행
+└── cleaner/          # 오래된 익명 대화방 삭제 예약 실행
+migrations/           # Alembic
+tests/                # app/과 같은 구조
+```
+
+호출 방향은 `api → services → repositories → models` 한쪽으로만 간다.
+
+## 데이터
+
+| 테이블 | 만들고 쓰는 곳 | 이 서버에서 |
+| --- | --- | --- |
+| `crawl.*` | 크롤러 | `crawl.notices`를 읽기만 한다. Alembic 대상이 아니다 |
+| `public.notice_analyses` | 이 서버 (Alembic) | 공지의 정수 ID와 분석 결과(신청 기간, 대상, 신청 방법) 저장 |
+| `public.conversations`, `public.chat_turns` | 이 서버 (Alembic) | 대화방과 질문·답변 저장. 주인은 익명 방문자나 사용자 중 하나다 |
+| `public.users`, `public.login_sessions` | 이 서버 (Alembic) | 계정(역할 `USER`, `ADMIN`)과 로그인 세션 |
+
+- `crawl.notices`와 `notice_analyses`는 `source_id` + `notice_id`로 연결한다. API의 `noticeId`와 `RagResult.notice_ids`는 `notice_analyses.id`다.
+- `content_hash`가 `crawl.notices`와 다르면 원문이 바뀐 것이므로 예전 분석 결과를 쓰지 않는다.
+- 임베딩은 공지를 자른 조각마다 만든다. 자르는 방식과 저장 테이블은 논의 중이다.
+- 크롤러가 `privacy_review`, `unavailable`로 표시한 공지는 API와 답변에 나오지 않는다.
+
+## 개발 원칙
+
+1. `POST /api/chat`은 항상 정해진 형식으로 응답한다.
+2. 답변의 날짜·숫자·신청 방법·출처는 원문과 일치해야 한다. 원문에서 확인되지 않는 값은 저장하거나 답하지 않는다.
+3. 출처 URL은 LLM이 만들지 않고 서버가 DB에서 조회해 붙인다.
+4. "오늘"과 "현재"는 항상 한국 시간 기준이다. 신청 가능 여부는 저장하지 않고 조회할 때 계산한다.
+5. AI 기능은 `services/rag_client.py`로만 호출한다. 입력·출력을 바꿀 때는 AI 담당자와 먼저 합의한다.
+6. 예상 질문의 답을 코드·DB·프롬프트에 미리 넣지 않는다 (공모전 규정).
+7. `.env`, API 키, 비밀번호는 커밋하지 않는다.
+
+## 로컬 실행
+
+필요한 것: [uv](https://docs.astral.sh/uv/getting-started/installation/), Docker. Python 3.12는 uv가 설치한다.
+
+```bash
+docker run -d --name kau-chatbot-db -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=kau_chatbot -p 5432:5432 pgvector/pgvector:pg16
+```
+
+`.env.example`을 `.env`로 복사하고 값을 채운다. 5432 포트를 이미 쓰고 있으면 `-p 5433:5432`로 바꾸고 `DATABASE_URL`의 포트도 맞춘다.
+
+```bash
+uv sync
+uv run alembic upgrade head
+```
+
+크롤러 레포지토리에서 같은 `DATABASE_URL`로 공지를 수집한 뒤, 이 레포지토리에서 새 공지를 등록하고 서버를 실행한다. 크롤러를 한 번도 실행하지 않으면 `crawl.notices`가 없어 공지 조회가 `503`으로 응답한다.
+
+```bash
+uv run python -m app.analyzer
+uv run uvicorn app.main:app --reload
+```
+
+API 문서: http://localhost:8000/docs
+
+```bash
+curl 'http://localhost:8000/api/chat' --json '{"question":"일반공지에서 현재 신청 가능한 교내 공모전 알려줘"}'
+```
+
+## 관리자 계정 추가
+
+1. 비밀번호 해시를 만든다. 실행하면 비밀번호를 묻고 해시를 출력한다.
+
+```bash
+uv run python -c "from getpass import getpass; from argon2 import PasswordHasher; print(PasswordHasher().hash(getpass()))"
+```
+
+2. DB에서 실행한다. 이메일은 소문자로 쓰고, `email_verified_at`이 비어 있으면 로그인할 수 없다.
+
+```sql
+INSERT INTO users (email, password_hash, role, email_verified_at)
+VALUES ('관리자 이메일', '위에서 만든 해시', 'ADMIN', now());
+```
+
+로그인하면 받는 `session_token` 쿠키로 관리자 API를 호출한다. 쿠키가 `Secure`라서 배포 주소는 `https`여야 한다. 로컬에서는 http://localhost:8000/docs 에서 로그인한 뒤 바로 호출할 수 있다.
+
+## 검사
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest
+```
+
+테스트는 외부 AI API 없이 실행된다. DB 쿼리 테스트는 `TEST_DATABASE_URL`에 비어 있는 테스트용 DB(pgvector 설치)를 지정했을 때만 실행되고, 끝나면 변경을 모두 되돌린다.
+
+## 브랜치와 커밋
+
+| 브랜치 | 용도 |
+| --- | --- |
+| `main` | 배포용. `develop`에서 PR로만 합친다 |
+| `develop` | 배포 전 통합. 작업 브랜치에서 PR로만 합친다 |
+| `유형/작업명` | 작업 브랜치 |
+
+- 작업 브랜치는 `develop`에서 만들고, 이름은 `유형/작업명`으로 짓는다. 작업명은 영어 소문자와 하이픈으로 쓴다.
+
+| 유형 | 용도 | 예 |
+| --- | --- | --- |
+| `feat/` | 기능 추가 | `feat/notice-search` |
+| `fix/` | 버그 수정 | `fix/deadline-boundary` |
+| `refactor/` | 동작 변화 없는 구조 변경 | `refactor/chat-service` |
+| `test/` | 테스트 | `test/notice-repository` |
+| `docs/` | 문서 | `docs/readme` |
+| `chore/` | 설정·의존성 | `chore/fastapi-setup` |
+
+- PR은 merge commit으로 합친다. rebase, squash, force push는 하지 않는다.
+- PR 전에 `ruff check`와 `pytest`를 통과시킨다.
+- 커밋 메시지는 `타입: 한국어 요약` 한 줄로 쓴다. 타입은 `feat`, `fix`, `refactor`, `test`, `chore`다.
+
+## 구현 상태
+
+| 기능 | 상태 |
+| --- | --- |
+| `POST /api/chat` 형식, 검증, AI 실패 시 대체 답변 | 완료 |
+| `GET /api/v1/notices`, `GET /api/v1/notices/{noticeId}`, `GET /health` | 완료 |
+| 비로그인 대화방 생성·목록·대화 조회·검색·삭제 | 완료. 검색 기준은 고도화 필요 |
+| `python -m app.cleaner` | 완료. 마지막 대화부터 3일 지난 익명 대화방을 지운다 |
+| 로그인·로그아웃·로그인 상태 확인, 관리자용 익명 대화 삭제 API | 완료 |
+| 학교 이메일 로그인 (학생용) | 회원가입, 이메일 인증, 로그인한 사용자의 대화 저장은 미구현 |
+| `RagClient.answer`, `RagClient.analyze` | 미구현. 지금은 항상 대체 답변이 나간다 |
+| `RagClient.embed` | 완료. OpenAI 호환 임베딩 API를 호출한다. 아직 호출하는 곳은 없다 |
+| 공지 자르기, 조각 임베딩 저장 | 미구현. 자르는 방식 논의 중 |
+| `python -m app.analyzer` | 새 공지에 ID를 붙여 등록하는 것까지 완료. AI 분석 결과 저장은 미구현 |
+
+## Railway 설정
+
+| 항목 | 값 |
+| --- | --- |
+| 빌드 | `Dockerfile` |
+| Pre-deploy Command | `alembic upgrade head` |
+| Healthcheck Path | `/health` |
+| Region | Southeast Asia (Singapore) |
+| Serverless(유휴 시 잠들기) | 끔 |
+| 분석 예약 작업 Start Command | `python -m app.analyzer` (예약 시각은 UTC, 크롤러 작업이 끝난 뒤로 잡는다) |
+| 대화 정리 예약 작업 | Start Command `python -m app.cleaner`, 하루 한 번. 예: `0 19 * * *` (한국 시간 04:00) |
+
+환경변수는 `.env.example`을 따른다. `DATABASE_URL`과 `RAG_TIMEOUT_SECONDS`가 없으면 서버가 시작되지 않는다.
