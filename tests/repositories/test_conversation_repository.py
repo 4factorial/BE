@@ -7,7 +7,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.clock import KST
 from app.models import ChatTurn, Conversation, User
-from app.repositories.conversation_repository import ConversationRepository, Owner
+from app.repositories.conversation_repository import (
+    ConversationCursor,
+    ConversationRepository,
+    Owner,
+)
 from app.services.cleanup_service import CleanupService
 
 pytestmark = pytest.mark.anyio
@@ -86,6 +90,39 @@ async def test_recent_conversation_comes_first_and_new_turn_updates_order(sessio
     assert [c.id for c in await repository.list_recent(owner, 0, 10)] == [old, new]
 
 
+async def test_cursor_neither_repeats_nor_skips_conversations(session):
+    owner = Owner(visitor_ids=(uuid4(), uuid4()))
+    ages = (1, 2, 2, 2, 3)
+    ids = {await make_conversation(session, owner, age=age) for age in ages}
+    await make_conversation(session, Owner(visitor_ids=(uuid4(),)), age=2)
+    session.expire_all()
+    repository = ConversationRepository(session)
+
+    seen, cursor = [], None
+    while found := await repository.list_after(owner, cursor, 2):
+        seen += found
+        cursor = ConversationCursor(found[-1].updated_at, found[-1].id)
+
+    assert {c.id for c in seen} == ids
+    assert [c.updated_at for c in seen] == [NOW - timedelta(hours=age) for age in ages]
+    assert [c.id for c in seen] == [c.id for c in await repository.list_recent(owner, 0, 10)]
+
+
+async def test_cursor_is_stable_when_list_changes(session):
+    owner = Owner(visitor_ids=(uuid4(),))
+    first, second, third = [await make_conversation(session, owner, age=age) for age in (1, 2, 3)]
+    session.expire_all()
+    repository = ConversationRepository(session)
+    [_, last] = await repository.list_after(owner, None, 2)
+    cursor = ConversationCursor(last.updated_at, last.id)
+
+    await make_conversation(session, owner, "새 방")
+    assert [c.id for c in await repository.list_after(owner, cursor, 2)] == [third]
+
+    await repository.delete(owner, second)
+    assert [c.id for c in await repository.list_after(owner, cursor, 2)] == [third]
+
+
 async def test_turns_are_listed_in_order(session):
     owner = Owner(visitor_ids=(uuid4(),))
     conversation_id = await make_conversation(
@@ -140,6 +177,51 @@ async def test_database_rejects_uppercase_email(session):
 
     with pytest.raises(IntegrityError, match="email_lowercase"):
         await session.flush()
+
+
+async def test_bookmark_is_changed_only_by_owner_and_keeps_updated_at(session):
+    owner, other = Owner(visitor_ids=(uuid4(),)), Owner(visitor_ids=(uuid4(),))
+    old = await make_conversation(session, owner, "오래된 방", age=3)
+    middle = await make_conversation(session, owner, "중간 방", age=2)
+    new = await make_conversation(session, owner, "새 방", age=1)
+    session.expire_all()
+    repository = ConversationRepository(session)
+
+    assert await repository.update(other, old, is_bookmarked=True) is None
+    assert await repository.count(owner, bookmarked_only=True) == 0
+
+    for conversation_id in (new, old):
+        bookmarked = await repository.update(owner, conversation_id, is_bookmarked=True)
+        assert bookmarked.is_bookmarked is True
+    assert bookmarked.updated_at == NOW - timedelta(hours=3)
+
+    found = await repository.list_recent(owner, 0, 10, bookmarked_only=True)
+    assert [c.id for c in found] == [new, old]
+    assert await repository.count(owner, bookmarked_only=True) == 2
+    assert await repository.count(other, bookmarked_only=True) == 0
+    assert [c.id for c in await repository.list_recent(owner, 0, 10)] == [new, middle, old]
+
+    assert (await repository.update(owner, new, is_bookmarked=False)).is_bookmarked is False
+    found = await repository.list_recent(owner, 0, 10, bookmarked_only=True)
+    assert [c.id for c in found] == [old]
+
+
+async def test_title_is_changed_only_by_owner_and_keeps_other_values(session):
+    owner, other = Owner(visitor_ids=(uuid4(),)), Owner(visitor_ids=(uuid4(),))
+    renamed = await make_conversation(session, owner, "이전 제목", age=3)
+    kept = await make_conversation(session, owner, "그대로", age=1)
+    session.expire_all()
+    repository = ConversationRepository(session)
+    await repository.update(owner, renamed, is_bookmarked=True)
+
+    assert await repository.update(other, renamed, title="남의 제목") is None
+    changed = await repository.update(owner, renamed, title="새 제목")
+
+    assert (changed.title, changed.is_bookmarked) == ("새 제목", True)
+    assert changed.updated_at == NOW - timedelta(hours=3)
+    session.expire_all()
+    found = await repository.list_recent(owner, 0, 10)
+    assert [(c.id, c.title) for c in found] == [(kept, "그대로"), (renamed, "새 제목")]
 
 
 async def test_delete_removes_only_own_conversation_and_its_turns(session):

@@ -8,6 +8,7 @@ class ErrorCode(StrEnum):
     NOT_FOUND = "COMMON_NOT_FOUND"
     METHOD_NOT_ALLOWED = "COMMON_METHOD_NOT_ALLOWED"
     VALIDATION_FAILED = "COMMON_VALIDATION_FAILED"
+    REQUEST_CANCELLED = "COMMON_REQUEST_CANCELLED"
     TOO_MANY_REQUESTS = "COMMON_TOO_MANY_REQUESTS"
     INTERNAL_ERROR = "COMMON_INTERNAL_ERROR"
     SERVICE_UNAVAILABLE = "COMMON_SERVICE_UNAVAILABLE"
@@ -45,6 +46,12 @@ class TooManyRequestsError(AppError):
     status_code = 429
     code = ErrorCode.TOO_MANY_REQUESTS
     message = "요청이 많습니다. 잠시 후 다시 시도해 주세요."
+
+
+class RequestCancelledError(AppError):
+    status_code = 499
+    code = ErrorCode.REQUEST_CANCELLED
+    message = "요청이 취소되었습니다."
 
 
 class ServiceUnavailableError(AppError):

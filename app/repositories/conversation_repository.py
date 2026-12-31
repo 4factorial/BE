@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.conversation import ChatTurn, Conversation
@@ -18,6 +18,12 @@ class Owner:
     def __post_init__(self) -> None:
         if bool(self.visitor_ids) == (self.user_id is not None):
             raise ValueError("대화의 주인은 방문자와 사용자 중 하나여야 합니다.")
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationCursor:
+    updated_at: datetime
+    id: UUID
 
 
 class ConversationRepository:
@@ -37,6 +43,22 @@ class ConversationRepository:
         )
         return await self._session.scalar(statement) is not None
 
+    async def update(
+        self,
+        owner: Owner,
+        conversation_id: UUID,
+        title: str | None = None,
+        is_bookmarked: bool | None = None,
+    ) -> Conversation | None:
+        changes = {"title": title, "is_bookmarked": is_bookmarked}
+        statement = (
+            update(Conversation)
+            .where(Conversation.id == conversation_id, _is_owned_by(owner))
+            .values({name: value for name, value in changes.items() if value is not None})
+            .returning(Conversation)
+        )
+        return await self._session.scalar(statement)
+
     async def delete(self, owner: Owner, conversation_id: UUID) -> bool:
         statement = (
             delete(Conversation)
@@ -53,16 +75,41 @@ class ConversationRepository:
         )
         return len((await self._session.scalars(statement)).all())
 
-    async def count(self, owner: Owner, keyword: str | None = None) -> int:
-        statement = select(func.count()).select_from(Conversation).where(*_filters(owner, keyword))
+    async def count(
+        self, owner: Owner, keyword: str | None = None, bookmarked_only: bool = False
+    ) -> int:
+        statement = (
+            select(func.count())
+            .select_from(Conversation)
+            .where(*_filters(owner, keyword, bookmarked_only))
+        )
         return await self._session.scalar(statement) or 0
 
-    async def list_recent(
-        self, owner: Owner, offset: int, limit: int, keyword: str | None = None
+    async def list_after(
+        self, owner: Owner, cursor: ConversationCursor | None, limit: int
     ) -> Sequence[Conversation]:
         statement = (
             select(Conversation)
-            .where(*_filters(owner, keyword))
+            .where(_is_owned_by(owner))
+            .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+            .limit(limit)
+        )
+        if cursor is not None:
+            position = tuple_(Conversation.updated_at, Conversation.id)
+            statement = statement.where(position < (cursor.updated_at, cursor.id))
+        return (await self._session.scalars(statement)).all()
+
+    async def list_recent(
+        self,
+        owner: Owner,
+        offset: int,
+        limit: int,
+        keyword: str | None = None,
+        bookmarked_only: bool = False,
+    ) -> Sequence[Conversation]:
+        statement = (
+            select(Conversation)
+            .where(*_filters(owner, keyword, bookmarked_only))
             .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
             .offset(offset)
             .limit(limit)
@@ -125,8 +172,10 @@ def _is_owned_by(owner: Owner) -> ColumnElement[bool]:
     return Conversation.visitor_id.in_(owner.visitor_ids)
 
 
-def _filters(owner: Owner, keyword: str | None) -> list[ColumnElement[bool]]:
+def _filters(owner: Owner, keyword: str | None, bookmarked_only: bool) -> list[ColumnElement[bool]]:
     filters = [_is_owned_by(owner)]
+    if bookmarked_only:
+        filters.append(Conversation.is_bookmarked)
     if keyword is not None:
         has_matching_turn = (
             select(ChatTurn.id)

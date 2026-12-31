@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -12,6 +13,7 @@ from app.core.config import settings
 from app.core.database import create_engine
 from app.core.logging import configure_logging
 from app.schemas.common import ErrorResponse
+from app.services.notice_registration_service import register_notices_periodically
 from app.services.rag_client import RagClient
 
 
@@ -20,9 +22,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine = create_engine(settings.database_url.get_secret_value())
     try:
         async with httpx.AsyncClient(timeout=settings.rag_timeout_seconds) as http_client:
-            app.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
+            session_factory = async_sessionmaker(engine, expire_on_commit=False)
+            app.state.session_factory = session_factory
             app.state.rag_client = RagClient(http_client, settings)
-            yield
+            registration = asyncio.create_task(register_notices_periodically(session_factory))
+            try:
+                yield
+            finally:
+                registration.cancel()
+                # DB 연결을 닫기 전에 등록 작업이 완전히 끝나야 한다.
+                await asyncio.gather(registration, return_exceptions=True)
     finally:
         await engine.dispose()
 
@@ -39,7 +48,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Content-Type"],
     )
     register_exception_handlers(app)

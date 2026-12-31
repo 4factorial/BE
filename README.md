@@ -2,13 +2,12 @@
 
 한국항공대학교 일반공지·학사공지를 바탕으로 질문에 답변과 출처 링크를 돌려주는 FastAPI 서버.
 
-공지 수집은 [crawler](https://github.com/4factorial/crawler) 레포지토리가 맡고, 두 레포지토리는 같은 PostgreSQL을 쓴다.
+이 서버는 프론트와 AI 서버를 잇는다. 공지 수집은 [crawler](https://github.com/4factorial/crawler), 공지 분석과 검색·답변 생성은 [AI](https://github.com/4factorial/AI) 레포지토리가 맡는다. 세 레포지토리는 같은 PostgreSQL을 쓴다.
 
 ## 기술 스택
 
 - Python 3.12, FastAPI, Pydantic v2
 - PostgreSQL + pgvector, SQLAlchemy 2 비동기(asyncpg), Alembic
-- LLM: Gemma 4 26B-A4B, 임베딩: Qwen3-Embedding-0.6B. 모두 외부 API로 호출한다
 - uv, Ruff, pytest
 - Railway (싱가포르 리전, Docker)
 
@@ -17,11 +16,13 @@
 | 메서드와 경로 | 용도 |
 | --- | --- |
 | `POST /api/chat` | 질문 답변 (심사용). 대화를 저장하지 않는다 |
-| `POST /api/v1/conversations` | 첫 질문으로 대화방 생성, 답변 반환 |
-| `GET /api/v1/conversations` | 내 대화방 목록 (최근 대화순) |
+| `POST /api/v1/conversations` | 첫 질문으로 대화방 생성, 답변 반환. `board`로 검색 범위 선택 |
+| `GET /api/v1/conversations?cursor=&size=` | 내 대화방 목록 (최근 대화순, 커서 방식) |
 | `GET /api/v1/conversations/search?q=` | 내 대화방 검색 (제목·질문·답변) |
+| `GET /api/v1/conversations/bookmarks` | 북마크한 내 대화방 목록 (최근 대화순) |
+| `PATCH /api/v1/conversations/{conversationId}` | 대화방 제목 수정(`title`), 북마크 설정·취소(`isBookmarked`) |
 | `DELETE /api/v1/conversations/{conversationId}` | 대화방과 그 안의 대화 삭제 |
-| `POST /api/v1/conversations/{conversationId}/turns` | 대화방에서 이어서 질문 |
+| `POST /api/v1/conversations/{conversationId}/turns` | 대화방에서 이어서 질문. `board`로 검색 범위 선택 |
 | `GET /api/v1/conversations/{conversationId}/turns` | 대화방의 질문·답변 목록 (오래된 순) |
 | `POST /api/v1/auth/login` | 이메일·비밀번호 로그인 |
 | `POST /api/v1/auth/logout` | 로그아웃 |
@@ -44,22 +45,24 @@
 ```
 
 - 관련 공지가 없으면 `200`으로 찾지 못했다고 답하고 `sources`는 `[]`다.
-- AI 호출이 실패하거나 늦으면 DB에서 찾은 공지로 답한다. DB도 쓸 수 없을 때만 `503`이다.
+- AI 호출이 실패하거나 늦으면 `200`으로 답변할 수 없다는 고정 안내 문구를 보내고 `sources`는 `[]`다. 출처를 조회할 DB를 쓸 수 없으면 `503`이다.
+- 대화방 질문의 `board`는 `general`(일반공지)이나 `academic`(학사공지)이다. 생략하거나 `null`이면 전체 공지에서 찾는다. `/api/chat`은 항상 전체에서 찾는다.
+- 대화방 질문의 답변을 기다리는 중에 클라이언트가 연결을 끊으면(정지 버튼, 새로고침) AI 호출을 취소하고 질문과 답변을 저장하지 않는다. `/api/chat`에는 적용하지 않는다.
 - 로그인 없이 쓰는 대화의 주인은 `visitor_id_<임의 값>` 쿠키로 구분한다. 서버가 대화방 API의 첫 호출에 발급하고 브라우저를 닫으면 사라진다. 여러 탭이 동시에 접속해 쿠키가 둘 이상 생기면 모두 같은 방문자로 본다. 프론트는 페이지를 열 때 `GET /api/v1/conversations`를 먼저 부르고, `/api`를 프론트 주소 아래로 프록시하고 `/api/...` 상대 경로로 호출한다.
+- 대화방 목록은 커서 방식이다. 첫 요청은 `cursor` 없이 보내고, 응답의 `nextCursor`를 다음 요청의 `cursor`로 그대로 넘긴다. `nextCursor`가 `null`이면 마지막이다. `size`는 기본 20, 1~100이다. 대화방 검색, 북마크 목록, 대화 목록, 공지 목록은 `page`·`size` 방식이다.
 - 나머지 API와 모든 오류 응답은 `code`, `message`, `data` 형식이다. `/health`의 정상 응답은 예외다.
 
 ## 구조
 
 ```
 app/
-├── main.py           # 앱 생성, 라우터·예외 처리기 등록
+├── main.py           # 앱 생성, 라우터·예외 처리기 등록, 새 공지 주기적 등록
 ├── core/             # 설정, DB 연결, 로깅, 공통 예외
 ├── api/              # 엔드포인트
 ├── schemas/          # 요청·응답 형식
-├── services/         # 업무 흐름, AI 연동(rag_client.py)
+├── services/         # 업무 흐름, AI 서버 호출(rag_client.py)
 ├── repositories/     # DB 쿼리
 ├── models/           # DB 테이블
-├── analyzer/         # 새 공지 등록, AI 분석 예약 실행
 └── cleaner/          # 오래된 익명 대화방 삭제 예약 실행
 migrations/           # Alembic
 tests/                # app/과 같은 구조
@@ -72,13 +75,13 @@ tests/                # app/과 같은 구조
 | 테이블 | 만들고 쓰는 곳 | 이 서버에서 |
 | --- | --- | --- |
 | `crawl.*` | 크롤러 | `crawl.notices`를 읽기만 한다. Alembic 대상이 아니다 |
-| `public.notice_analyses` | 이 서버 (Alembic) | 공지의 정수 ID와 분석 결과(신청 기간, 대상, 신청 방법) 저장 |
+| `public.notice_analyses` | 이 서버 (Alembic) | 새 공지에 정수 ID를 붙여 등록한다. 분석 결과(신청 기간, 대상, 신청 방법)는 읽기만 한다 |
 | `public.conversations`, `public.chat_turns` | 이 서버 (Alembic) | 대화방과 질문·답변 저장. 주인은 익명 방문자나 사용자 중 하나다 |
 | `public.users`, `public.login_sessions` | 이 서버 (Alembic) | 계정(역할 `USER`, `ADMIN`)과 로그인 세션 |
 
 - `crawl.notices`와 `notice_analyses`는 `source_id` + `notice_id`로 연결한다. API의 `noticeId`와 `RagResult.notice_ids`는 `notice_analyses.id`다.
 - `content_hash`가 `crawl.notices`와 다르면 원문이 바뀐 것이므로 예전 분석 결과를 쓰지 않는다.
-- 임베딩은 공지를 자른 조각마다 만든다. 자르는 방식과 저장 테이블은 논의 중이다.
+- 서버가 켜져 있는 동안 10분마다 새 공지를 등록한다. 등록되지 않은 공지는 공지 API와 AI 검색에 나오지 않는다.
 - 크롤러가 `privacy_review`, `unavailable`로 표시한 공지는 API와 답변에 나오지 않는다.
 
 ## 개발 원칙
@@ -87,7 +90,7 @@ tests/                # app/과 같은 구조
 2. 답변의 날짜·숫자·신청 방법·출처는 원문과 일치해야 한다. 원문에서 확인되지 않는 값은 저장하거나 답하지 않는다.
 3. 출처 URL은 LLM이 만들지 않고 서버가 DB에서 조회해 붙인다.
 4. "오늘"과 "현재"는 항상 한국 시간 기준이다. 신청 가능 여부는 저장하지 않고 조회할 때 계산한다.
-5. AI 기능은 `services/rag_client.py`로만 호출한다. 입력·출력을 바꿀 때는 AI 담당자와 먼저 합의한다.
+5. 이 서버에 답변 생성, 공지 분석, 검색, 임베딩 코드를 두지 않는다. AI 서버는 `services/rag_client.py`로만 호출한다. 입력·출력을 바꿀 때는 AI 담당자와 먼저 합의한다.
 6. 예상 질문의 답을 코드·DB·프롬프트에 미리 넣지 않는다 (공모전 규정).
 7. `.env`, API 키, 비밀번호는 커밋하지 않는다.
 
@@ -106,10 +109,9 @@ uv sync
 uv run alembic upgrade head
 ```
 
-크롤러 레포지토리에서 같은 `DATABASE_URL`로 공지를 수집한 뒤, 이 레포지토리에서 새 공지를 등록하고 서버를 실행한다. 크롤러를 한 번도 실행하지 않으면 `crawl.notices`가 없어 공지 조회가 `503`으로 응답한다.
+크롤러 레포지토리에서 같은 `DATABASE_URL`로 공지를 수집한 뒤 서버를 실행한다. 새 공지는 서버가 시작할 때와 그 뒤 10분마다 등록된다. 크롤러를 한 번도 실행하지 않으면 `crawl.notices`가 없어 공지 조회가 `503`으로 응답한다.
 
 ```bash
-uv run python -m app.analyzer
 uv run uvicorn app.main:app --reload
 ```
 
@@ -173,16 +175,17 @@ uv run pytest
 
 | 기능 | 상태 |
 | --- | --- |
-| `POST /api/chat` 형식, 검증, AI 실패 시 대체 답변 | 완료 |
+| `POST /api/chat` 형식, 검증, AI 실패 시 안내 문구 | 완료 |
 | `GET /api/v1/notices`, `GET /api/v1/notices/{noticeId}`, `GET /health` | 완료 |
-| 비로그인 대화방 생성·목록·대화 조회·검색·삭제 | 완료. 검색 기준은 고도화 필요 |
+| 비로그인 대화방 생성·목록·대화 조회·검색·제목 수정·북마크·삭제 | 완료. 검색 기준은 고도화 필요 |
 | `python -m app.cleaner` | 완료. 마지막 대화부터 3일 지난 익명 대화방을 지운다 |
 | 로그인·로그아웃·로그인 상태 확인, 관리자용 익명 대화 삭제 API | 완료 |
 | 학교 이메일 로그인 (학생용) | 회원가입, 이메일 인증, 로그인한 사용자의 대화 저장은 미구현 |
-| `RagClient.answer`, `RagClient.analyze` | 미구현. 지금은 항상 대체 답변이 나간다 |
-| `RagClient.embed` | 완료. OpenAI 호환 임베딩 API를 호출한다. 아직 호출하는 곳은 없다 |
-| 공지 자르기, 조각 임베딩 저장 | 미구현. 자르는 방식 논의 중 |
-| `python -m app.analyzer` | 새 공지에 ID를 붙여 등록하는 것까지 완료. AI 분석 결과 저장은 미구현 |
+| `RagClient.answer` | AI 서버의 `/v1/answer` 호출까지 완료. AI 서버에 답변 생성이 연결되기 전에는 안내 문구가 나간다 |
+| 질문의 공지 범위 선택(`board`) | 완료. AI 서버에 그대로 전달한다 |
+| 답변 생성 정지 | 완료. 클라이언트가 연결을 끊으면 멈춘다 |
+| 새 공지 등록 | 완료. 서버가 10분마다 새 공지에 ID를 붙인다 |
+| 공지 분석 결과(신청 기간, 대상, 신청 방법) | AI 레포지토리 담당. 저장 방법을 정하기 전까지 비어 있다 |
 
 ## Railway 설정
 
@@ -193,7 +196,6 @@ uv run pytest
 | Healthcheck Path | `/health` |
 | Region | Southeast Asia (Singapore) |
 | Serverless(유휴 시 잠들기) | 끔 |
-| 분석 예약 작업 Start Command | `python -m app.analyzer` (예약 시각은 UTC, 크롤러 작업이 끝난 뒤로 잡는다) |
-| 대화 정리 예약 작업 | Start Command `python -m app.cleaner`, 하루 한 번. 예: `0 19 * * *` (한국 시간 04:00) |
+| 대화 정리 예약 작업 | Start Command `python -m app.cleaner`, 하루 한 번. 예약 시각은 UTC. 예: `0 19 * * *` (한국 시간 04:00) |
 
 환경변수는 `.env.example`을 따른다. `DATABASE_URL`과 `RAG_TIMEOUT_SECONDS`가 없으면 서버가 시작되지 않는다.

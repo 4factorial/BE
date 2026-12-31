@@ -1,11 +1,9 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from functools import reduce
-from operator import add
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -22,7 +20,7 @@ IS_SAME_NOTICE = and_(
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Notice:
-    id: int | None
+    id: int
     board: str
     title: str
     source_url: str
@@ -89,25 +87,6 @@ class NoticeRepository:
         rows = await self._session.execute(statement)
         return {notice_id: source_url for notice_id, source_url in rows}
 
-    async def search_by_title(self, keywords: Sequence[str], limit: int) -> list[Notice]:
-        if not keywords:
-            return []
-        matches = [CrawlNotice.title.icontains(keyword, autoescape=True) for keyword in keywords]
-        match_count = reduce(add, (case((match, 1), else_=0) for match in matches))
-        statement = (
-            select(CrawlNotice, AnalysisRecord)
-            .outerjoin(AnalysisRecord, IS_SAME_NOTICE)
-            .where(IS_VISIBLE, or_(*matches))
-            .order_by(
-                match_count.desc(),
-                CrawlNotice.published_at.desc().nulls_last(),
-                CrawlNotice.notice_id.desc(),
-            )
-            .limit(limit)
-        )
-        rows = await self._session.execute(statement)
-        return [to_notice(crawled, record) for crawled, record in rows]
-
     async def register_new(self) -> int:
         unregistered = (
             select(CrawlNotice.source_id, CrawlNotice.notice_id)
@@ -128,15 +107,15 @@ class NoticeRepository:
         return len((await self._session.scalars(statement)).all())
 
 
-def to_notice(crawled: CrawlNotice, record: AnalysisRecord | None) -> Notice:
+def to_notice(crawled: CrawlNotice, record: AnalysisRecord) -> Notice:
     notice = Notice(
-        id=record.id if record else None,
+        id=record.id,
         board=crawled.category,
         title=crawled.title,
         source_url=crawled.source_url,
         published_at=crawled.published_at,
     )
-    if record is None or record.content_hash != crawled.content_hash:
+    if record.content_hash != crawled.content_hash:
         return notice
     return replace(
         notice,

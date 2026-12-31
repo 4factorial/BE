@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.services.chat_service import AI_UNAVAILABLE_ANSWER
 from app.services.rag_client import RagResult
 
 
@@ -26,7 +27,15 @@ def test_returns_contest_format(client, rag_client):
     assert_chat_format(response.json())
     assert response.json()["answer"] == "신청할 수 있습니다."
     assert response.json()["sources"] == ["https://example.com/notices/1"]
-    assert rag_client.calls == [("신청 가능한 공모전 알려줘", date(2026, 12, 18))]
+    assert rag_client.calls == [("신청 가능한 공모전 알려줘", date(2026, 12, 18), None)]
+
+
+def test_contest_api_always_searches_all_boards(client, rag_client):
+    response = client.post("/api/chat", json={"question": "공모전", "board": "academic"})
+
+    assert response.status_code == 200
+    assert_chat_format(response.json())
+    assert rag_client.calls[0][2] is None
 
 
 def test_sources_keep_order_without_duplicates_or_unknown_ids(client, rag_client):
@@ -47,44 +56,29 @@ def test_no_related_notice_returns_empty_sources(client, rag_client):
     assert response.json()["sources"] == []
 
 
-def test_ai_failure_falls_back_to_notices(client, rag_client):
+def test_ai_failure_keeps_contest_format(client, rag_client):
     rag_client.error = RuntimeError("secret upstream detail")
 
     response = ask(client, "공모전은 언제까지야?")
 
     assert response.status_code == 200
     assert_chat_format(response.json())
-    answer = response.json()["answer"]
-    assert "교내 공모전 참가자 모집" in answer
-    assert "2026년 12월 1일 ~ 2026년 12월 18일" in answer
-    assert "http" not in answer
-    assert "secret" not in answer
-    assert response.json()["sources"] == ["https://example.com/notices/1"]
+    assert response.json()["answer"] == AI_UNAVAILABLE_ANSWER
+    assert response.json()["sources"] == []
 
 
-def test_ai_timeout_falls_back_to_notices(client, rag_client):
+def test_ai_timeout_keeps_contest_format(client, rag_client):
     rag_client.delay_seconds = 5
 
     response = ask(client)
 
     assert response.status_code == 200
-    assert response.json()["sources"] == ["https://example.com/notices/1"]
+    assert_chat_format(response.json())
+    assert response.json()["answer"] == AI_UNAVAILABLE_ANSWER
     assert 200 <= response.json()["gen_time"] < 2000
 
 
-def test_ai_failure_without_matching_notice(client, rag_client):
-    rag_client.error = RuntimeError()
-
-    response = ask(client, "기숙사 식단")
-
-    assert response.status_code == 200
-    assert "찾지 못했습니다" in response.json()["answer"]
-    assert response.json()["sources"] == []
-
-
-def test_database_down_returns_503(client_without_database, rag_client):
-    rag_client.error = RuntimeError()
-
+def test_database_down_returns_503(client_without_database):
     response = ask(client_without_database)
 
     assert response.status_code == 503
