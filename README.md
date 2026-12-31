@@ -16,7 +16,17 @@
 
 | 메서드와 경로 | 용도 |
 | --- | --- |
-| `POST /api/chat` | 질문 답변 (심사용, 웹 챗봇 공용) |
+| `POST /api/chat` | 질문 답변 (심사용). 대화를 저장하지 않는다 |
+| `POST /api/v1/conversations` | 첫 질문으로 대화방 생성, 답변 반환 |
+| `GET /api/v1/conversations` | 내 대화방 목록 (최근 대화순) |
+| `GET /api/v1/conversations/search?q=` | 내 대화방 검색 (제목·질문·답변) |
+| `DELETE /api/v1/conversations/{conversationId}` | 대화방과 그 안의 대화 삭제 |
+| `POST /api/v1/conversations/{conversationId}/turns` | 대화방에서 이어서 질문 |
+| `GET /api/v1/conversations/{conversationId}/turns` | 대화방의 질문·답변 목록 (오래된 순) |
+| `POST /api/v1/auth/login` | 이메일·비밀번호 로그인 |
+| `POST /api/v1/auth/logout` | 로그아웃 |
+| `GET /api/v1/auth/me` | 로그인 상태 확인. 로그인하지 않았으면 `401` |
+| `DELETE /api/v1/admin/expired-conversations` | 3일 지난 익명 대화방 전부 삭제 (관리자 전용) |
 | `GET /api/v1/notices` | 공지 목록 |
 | `GET /api/v1/notices/{noticeId}` | 공지 상세 |
 | `GET /health` | 서버·DB 상태 확인 |
@@ -35,6 +45,7 @@
 
 - 관련 공지가 없으면 `200`으로 찾지 못했다고 답하고 `sources`는 `[]`다.
 - AI 호출이 실패하거나 늦으면 DB에서 찾은 공지로 답한다. DB도 쓸 수 없을 때만 `503`이다.
+- 로그인 없이 쓰는 대화의 주인은 `visitor_id` 쿠키로 구분한다. 서버가 대화방 API의 첫 호출에 발급하고 브라우저를 닫으면 사라진다. 프론트는 페이지를 열 때 `GET /api/v1/conversations`를 먼저 부르고, `/api`를 프론트 주소 아래로 프록시하고 `/api/...` 상대 경로로 호출한다.
 - 나머지 API와 모든 오류 응답은 `code`, `message`, `data` 형식이다. `/health`의 정상 응답은 예외다.
 
 ## 구조
@@ -48,7 +59,8 @@ app/
 ├── services/         # 업무 흐름, AI 연동(rag_client.py)
 ├── repositories/     # DB 쿼리
 ├── models/           # DB 테이블
-└── analyzer/         # 새 공지 등록, AI 분석 예약 실행
+├── analyzer/         # 새 공지 등록, AI 분석 예약 실행
+└── cleaner/          # 오래된 익명 대화방 삭제 예약 실행
 migrations/           # Alembic
 tests/                # app/과 같은 구조
 ```
@@ -61,8 +73,10 @@ tests/                # app/과 같은 구조
 | --- | --- | --- |
 | `crawl.*` | 크롤러 | `crawl.notices`를 읽기만 한다. Alembic 대상이 아니다 |
 | `public.notice_analyses` | 이 서버 (Alembic) | 공지의 정수 ID와 분석 결과(신청 기간, 대상, 신청 방법) 저장 |
+| `public.conversations`, `public.chat_turns` | 이 서버 (Alembic) | 대화방과 질문·답변 저장. 주인은 익명 방문자나 사용자 중 하나다 |
+| `public.users`, `public.login_sessions` | 이 서버 (Alembic) | 계정(역할 `USER`, `ADMIN`)과 로그인 세션 |
 
-- 두 테이블은 `source_id` + `notice_id`로 연결한다. API의 `noticeId`와 `RagResult.notice_ids`는 `notice_analyses.id`다.
+- `crawl.notices`와 `notice_analyses`는 `source_id` + `notice_id`로 연결한다. API의 `noticeId`와 `RagResult.notice_ids`는 `notice_analyses.id`다.
 - `content_hash`가 `crawl.notices`와 다르면 원문이 바뀐 것이므로 예전 분석 결과를 쓰지 않는다.
 - 임베딩은 공지를 자른 조각마다 만든다. 자르는 방식과 저장 테이블은 논의 중이다.
 - 크롤러가 `privacy_review`, `unavailable`로 표시한 공지는 API와 답변에 나오지 않는다.
@@ -105,6 +119,23 @@ API 문서: http://localhost:8000/docs
 curl 'http://localhost:8000/api/chat' --json '{"question":"일반공지에서 현재 신청 가능한 교내 공모전 알려줘"}'
 ```
 
+## 관리자 계정 추가
+
+1. 비밀번호 해시를 만든다. 실행하면 비밀번호를 묻고 해시를 출력한다.
+
+```bash
+uv run python -c "from getpass import getpass; from argon2 import PasswordHasher; print(PasswordHasher().hash(getpass()))"
+```
+
+2. DB에서 실행한다. 이메일은 소문자로 쓰고, `email_verified_at`이 비어 있으면 로그인할 수 없다.
+
+```sql
+INSERT INTO users (email, password_hash, role, email_verified_at)
+VALUES ('관리자 이메일', '위에서 만든 해시', 'ADMIN', now());
+```
+
+로그인하면 받는 `session_token` 쿠키로 관리자 API를 호출한다. 쿠키가 `Secure`라서 배포 주소는 `https`여야 한다. 로컬에서는 http://localhost:8000/docs 에서 로그인한 뒤 바로 호출할 수 있다.
+
 ## 검사
 
 ```bash
@@ -144,6 +175,10 @@ uv run pytest
 | --- | --- |
 | `POST /api/chat` 형식, 검증, AI 실패 시 대체 답변 | 완료 |
 | `GET /api/v1/notices`, `GET /api/v1/notices/{noticeId}`, `GET /health` | 완료 |
+| 비로그인 대화방 생성·목록·대화 조회·검색·삭제 | 완료. 검색 기준은 고도화 필요 |
+| `python -m app.cleaner` | 완료. 마지막 대화부터 3일 지난 익명 대화방을 지운다 |
+| 로그인·로그아웃·로그인 상태 확인, 관리자용 익명 대화 삭제 API | 완료 |
+| 학교 이메일 로그인 (학생용) | 회원가입, 이메일 인증, 로그인한 사용자의 대화 저장은 미구현 |
 | `RagClient.answer`, `RagClient.analyze` | 미구현. 지금은 항상 대체 답변이 나간다 |
 | `RagClient.embed` | 완료. OpenAI 호환 임베딩 API를 호출한다. 아직 호출하는 곳은 없다 |
 | 공지 자르기, 조각 임베딩 저장 | 미구현. 자르는 방식 논의 중 |
@@ -159,5 +194,6 @@ uv run pytest
 | Region | Southeast Asia (Singapore) |
 | Serverless(유휴 시 잠들기) | 끔 |
 | 분석 예약 작업 Start Command | `python -m app.analyzer` (예약 시각은 UTC, 크롤러 작업이 끝난 뒤로 잡는다) |
+| 대화 정리 예약 작업 | Start Command `python -m app.cleaner`, 하루 한 번. 예: `0 19 * * *` (한국 시간 04:00) |
 
 환경변수는 `.env.example`을 따른다. `DATABASE_URL`과 `RAG_TIMEOUT_SECONDS`가 없으면 서버가 시작되지 않는다.

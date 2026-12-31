@@ -1,26 +1,18 @@
-import os
-from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text, update
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import KST
-from app.models import AnalysisRecord, Base, CrawlBase, CrawlNotice
+from app.models import AnalysisRecord, CrawlNotice
 from app.repositories.notice_repository import (
     NoticeRepository,
     extract_attachment_text,
     to_notice,
 )
 from app.services.analysis_service import AnalysisService
-
-TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "").replace(
-    "postgresql://", "postgresql+asyncpg://", 1
-)
-needs_database = pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL이 없음")
 
 
 def make_crawled(seq: int, title: str = "공모전", **values: Any) -> CrawlNotice:
@@ -79,29 +71,12 @@ def test_attachment_text_skips_failed_attachments():
     assert extract_attachment_text({"attachments": []}) is None
 
 
-@pytest.fixture
-async def session() -> AsyncIterator[AsyncSession]:
-    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
-    async with engine.connect() as connection:
-        transaction = await connection.begin()
-        await connection.execute(text("CREATE SCHEMA crawl"))
-        await connection.run_sync(CrawlBase.metadata.create_all)
-        await connection.run_sync(Base.metadata.create_all)
-        async with AsyncSession(
-            connection, join_transaction_mode="create_savepoint", expire_on_commit=False
-        ) as test_session:
-            yield test_session
-        await transaction.rollback()
-    await engine.dispose()
-
-
 async def save_and_register(session: AsyncSession, *notices: CrawlNotice) -> int:
     session.add_all(notices)
     await session.commit()
     return await AnalysisService(session, NoticeRepository(session)).register_new_notices()
 
 
-@needs_database
 @pytest.mark.anyio
 async def test_registering_twice_does_not_duplicate(session):
     repository = NoticeRepository(session)
@@ -115,7 +90,6 @@ async def test_registering_twice_does_not_duplicate(session):
     assert [notice.id for notice in await repository.list_recent(1, 10)] == first_ids
 
 
-@needs_database
 @pytest.mark.anyio
 async def test_list_is_ordered_by_posted_date_then_id(session):
     await save_and_register(
@@ -131,7 +105,6 @@ async def test_list_is_ordered_by_posted_date_then_id(session):
     assert [n.title for n in await repository.list_recent(1, 2)] == ["C", "B"]
 
 
-@needs_database
 @pytest.mark.anyio
 async def test_hidden_notices_never_appear(session):
     await save_and_register(
@@ -154,7 +127,6 @@ async def test_hidden_notices_never_appear(session):
     assert [notice_id for notice_id in ids if await repository.get(notice_id)] == [min(ids)]
 
 
-@needs_database
 @pytest.mark.anyio
 async def test_search_finds_unregistered_notices_and_escapes_wildcards(session):
     session.add_all(
