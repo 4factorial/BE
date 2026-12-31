@@ -20,6 +20,8 @@
 | `POST /api/v1/conversations` | 첫 질문으로 대화방 생성, 답변 반환 |
 | `GET /api/v1/conversations` | 내 대화방 목록 (최근 대화순) |
 | `GET /api/v1/conversations/search?q=` | 내 대화방 검색 (제목·질문·답변) |
+| `GET /api/v1/conversations/bookmarks` | 북마크한 내 대화방 목록 (최근 대화순) |
+| `PATCH /api/v1/conversations/{conversationId}` | 대화방 북마크 설정·취소 (`isBookmarked`) |
 | `DELETE /api/v1/conversations/{conversationId}` | 대화방과 그 안의 대화 삭제 |
 | `POST /api/v1/conversations/{conversationId}/turns` | 대화방에서 이어서 질문 |
 | `GET /api/v1/conversations/{conversationId}/turns` | 대화방의 질문·답변 목록 (오래된 순) |
@@ -175,7 +177,7 @@ uv run pytest
 | --- | --- |
 | `POST /api/chat` 형식, 검증, AI 실패 시 대체 답변 | 완료 |
 | `GET /api/v1/notices`, `GET /api/v1/notices/{noticeId}`, `GET /health` | 완료 |
-| 비로그인 대화방 생성·목록·대화 조회·검색·삭제 | 완료. 검색 기준은 고도화 필요 |
+| 비로그인 대화방 생성·목록·대화 조회·검색·북마크·삭제 | 완료. 검색 기준은 고도화 필요 |
 | `python -m app.cleaner` | 완료. 마지막 대화부터 3일 지난 익명 대화방을 지운다 |
 | 로그인·로그아웃·로그인 상태 확인, 관리자용 익명 대화 삭제 API | 완료 |
 | 학교 이메일 로그인 (학생용) | 회원가입, 이메일 인증, 로그인한 사용자의 대화 저장은 미구현 |

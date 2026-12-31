@@ -42,12 +42,17 @@ class ConversationService:
         return await self._save_turn(conversation_id, question, reply)
 
     async def list_conversations(
-        self, owner: Owner, page: int, size: int, keyword: str | None = None
+        self,
+        owner: Owner,
+        page: int,
+        size: int,
+        keyword: str | None = None,
+        bookmarked_only: bool = False,
     ) -> Page[ConversationSummary]:
-        total = await self._conversations.count(owner, keyword)
+        total = await self._conversations.count(owner, keyword, bookmarked_only)
         offset = page * size
         conversations = (
-            await self._conversations.list_recent(owner, offset, size, keyword)
+            await self._conversations.list_recent(owner, offset, size, keyword, bookmarked_only)
             if offset < total
             else []
         )
@@ -77,6 +82,15 @@ class ConversationService:
             total_elements=total,
             total_pages=-(-total // size),
         )
+
+    async def set_bookmark(
+        self, owner: Owner, conversation_id: UUID, is_bookmarked: bool
+    ) -> ConversationSummary:
+        conversation = await self._conversations.set_bookmark(owner, conversation_id, is_bookmarked)
+        if conversation is None:
+            raise _conversation_not_found()
+        await self._session.commit()
+        return _to_summary(conversation)
 
     async def delete(self, owner: Owner, conversation_id: UUID) -> None:
         if not await self._conversations.delete(owner, conversation_id):
@@ -114,6 +128,7 @@ def _to_summary(conversation: Conversation) -> ConversationSummary:
     return ConversationSummary(
         id=conversation.id,
         title=conversation.title,
+        is_bookmarked=conversation.is_bookmarked,
         created_at=conversation.created_at.astimezone(KST),
         updated_at=conversation.updated_at.astimezone(KST),
     )

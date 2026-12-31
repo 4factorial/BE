@@ -7,6 +7,7 @@ from pydantic import StringConstraints
 from app.api.dependencies import ConversationServiceDep, NowDep, OwnerDep
 from app.schemas.common import BaseResponse, Page
 from app.schemas.conversation import (
+    BookmarkRequest,
     ChatTurnResponse,
     ConversationSummary,
     QuestionRequest,
@@ -49,6 +50,27 @@ async def search_conversations(
     size: PageSize = 20,
 ) -> BaseResponse[Page[ConversationSummary]]:
     return BaseResponse(data=await service.list_conversations(owner, page, size, q))
+
+
+@router.get("/bookmarks")
+async def list_bookmarks(
+    owner: OwnerDep, service: ConversationServiceDep, page: PageNumber = 0, size: PageSize = 20
+) -> BaseResponse[Page[ConversationSummary]]:
+    return BaseResponse(
+        data=await service.list_conversations(owner, page, size, bookmarked_only=True)
+    )
+
+
+@router.patch("/{conversationId}")
+async def update_bookmark(
+    conversation_id: ConversationId,
+    request: BookmarkRequest,
+    owner: OwnerDep,
+    service: ConversationServiceDep,
+) -> BaseResponse[ConversationSummary]:
+    return BaseResponse(
+        data=await service.set_bookmark(owner, conversation_id, request.is_bookmarked)
+    )
 
 
 @router.delete("/{conversationId}", status_code=204)

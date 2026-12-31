@@ -142,6 +142,33 @@ async def test_database_rejects_uppercase_email(session):
         await session.flush()
 
 
+async def test_bookmark_is_changed_only_by_owner_and_keeps_updated_at(session):
+    owner, other = Owner(visitor_ids=(uuid4(),)), Owner(visitor_ids=(uuid4(),))
+    old = await make_conversation(session, owner, "오래된 방", age=3)
+    middle = await make_conversation(session, owner, "중간 방", age=2)
+    new = await make_conversation(session, owner, "새 방", age=1)
+    session.expire_all()
+    repository = ConversationRepository(session)
+
+    assert await repository.set_bookmark(other, old, True) is None
+    assert await repository.count(owner, bookmarked_only=True) == 0
+
+    for conversation_id in (new, old):
+        bookmarked = await repository.set_bookmark(owner, conversation_id, True)
+        assert bookmarked.is_bookmarked is True
+    assert bookmarked.updated_at == NOW - timedelta(hours=3)
+
+    found = await repository.list_recent(owner, 0, 10, bookmarked_only=True)
+    assert [c.id for c in found] == [new, old]
+    assert await repository.count(owner, bookmarked_only=True) == 2
+    assert await repository.count(other, bookmarked_only=True) == 0
+    assert [c.id for c in await repository.list_recent(owner, 0, 10)] == [new, middle, old]
+
+    assert (await repository.set_bookmark(owner, new, False)).is_bookmarked is False
+    found = await repository.list_recent(owner, 0, 10, bookmarked_only=True)
+    assert [c.id for c in found] == [old]
+
+
 async def test_delete_removes_only_own_conversation_and_its_turns(session):
     owner = Owner(visitor_ids=(uuid4(),))
     deleted = await make_conversation(session, owner, turns=[("질문", "답변")])
