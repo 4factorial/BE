@@ -187,11 +187,11 @@ async def test_bookmark_is_changed_only_by_owner_and_keeps_updated_at(session):
     session.expire_all()
     repository = ConversationRepository(session)
 
-    assert await repository.set_bookmark(other, old, True) is None
+    assert await repository.update(other, old, is_bookmarked=True) is None
     assert await repository.count(owner, bookmarked_only=True) == 0
 
     for conversation_id in (new, old):
-        bookmarked = await repository.set_bookmark(owner, conversation_id, True)
+        bookmarked = await repository.update(owner, conversation_id, is_bookmarked=True)
         assert bookmarked.is_bookmarked is True
     assert bookmarked.updated_at == NOW - timedelta(hours=3)
 
@@ -201,9 +201,27 @@ async def test_bookmark_is_changed_only_by_owner_and_keeps_updated_at(session):
     assert await repository.count(other, bookmarked_only=True) == 0
     assert [c.id for c in await repository.list_recent(owner, 0, 10)] == [new, middle, old]
 
-    assert (await repository.set_bookmark(owner, new, False)).is_bookmarked is False
+    assert (await repository.update(owner, new, is_bookmarked=False)).is_bookmarked is False
     found = await repository.list_recent(owner, 0, 10, bookmarked_only=True)
     assert [c.id for c in found] == [old]
+
+
+async def test_title_is_changed_only_by_owner_and_keeps_other_values(session):
+    owner, other = Owner(visitor_ids=(uuid4(),)), Owner(visitor_ids=(uuid4(),))
+    renamed = await make_conversation(session, owner, "이전 제목", age=3)
+    kept = await make_conversation(session, owner, "그대로", age=1)
+    session.expire_all()
+    repository = ConversationRepository(session)
+    await repository.update(owner, renamed, is_bookmarked=True)
+
+    assert await repository.update(other, renamed, title="남의 제목") is None
+    changed = await repository.update(owner, renamed, title="새 제목")
+
+    assert (changed.title, changed.is_bookmarked) == ("새 제목", True)
+    assert changed.updated_at == NOW - timedelta(hours=3)
+    session.expire_all()
+    found = await repository.list_recent(owner, 0, 10)
+    assert [(c.id, c.title) for c in found] == [(kept, "그대로"), (renamed, "새 제목")]
 
 
 async def test_delete_removes_only_own_conversation_and_its_turns(session):
