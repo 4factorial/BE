@@ -3,10 +3,9 @@ from typing import Annotated
 from fastapi import APIRouter, Path, Query
 
 from app.api.dependencies import NoticeServiceDep, NowDep
+from app.models.base import MAX_BIGINT
 from app.schemas.common import BaseResponse, Page
 from app.schemas.notice import NoticeDetail, NoticeSummary
-
-MAX_BIGINT = 2**63 - 1
 
 router = APIRouter(prefix="/api/v1/notices", tags=["notices"])
 

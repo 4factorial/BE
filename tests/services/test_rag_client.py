@@ -70,11 +70,21 @@ async def test_answer_requires_settings(missing):
         {"answer": None, "notice_ids": []},
         {"answer": "답변", "notice_ids": ["17"]},
         {"answer": "답변", "notice_ids": [True]},
+        {"answer": "답변", "notice_ids": [1, 2**63]},
+        {"answer": "답변", "notice_ids": [-(2**63) - 1]},
     ],
 )
 async def test_answer_rejects_unexpected_response(body):
     with pytest.raises(ValueError, match="답변 응답"):
         await answer(lambda request: httpx.Response(200, json=body))
+
+
+async def test_answer_accepts_largest_database_id():
+    body = {"answer": "답변", "notice_ids": [2**63 - 1]}
+
+    result = await answer(lambda request: httpx.Response(200, json=body))
+
+    assert result.notice_ids == [2**63 - 1]
 
 
 @pytest.mark.parametrize("status", [401, 422, 503])

@@ -12,6 +12,7 @@ from app.core.clock import KST
 from app.main import app
 from app.models import Board, ChatTurn, Conversation
 from app.services.chat_service import AI_UNAVAILABLE_ANSWER
+from app.services.rag_client import RagResult
 
 NOW = datetime(2026, 12, 18, 15, 0, tzinfo=KST)
 PATH = "/api/v1/conversations"
@@ -200,6 +201,19 @@ def test_ai_failure_is_saved_as_unavailable_answer(start, rag_client):
     assert response.status_code == 201
     turn = response.json()["data"]["turn"]
     assert (turn["answer"], turn["sources"]) == (AI_UNAVAILABLE_ANSWER, [])
+
+
+def test_nul_in_ai_answer_is_removed_before_saving(client, start, visitor, repository, rag_client):
+    rag_client.result = RagResult(answer="오늘\x00까지\n입니다.\x00", notice_ids=[1])
+
+    conversation_id = start().json()["data"]["id"]
+    response = client.post(
+        f"{PATH}/{conversation_id}/turns", json={"question": "둘째 질문"}, headers=visitor
+    )
+
+    assert response.json()["data"]["answer"] == "오늘까지\n입니다."
+    assert response.json()["data"]["sources"] == ["https://example.com/notices/1"]
+    assert [turn.answer for turn in repository.turns] == ["오늘까지\n입니다."] * 2
 
 
 def test_list_and_search(client, start, visitor):
