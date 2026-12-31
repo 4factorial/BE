@@ -67,6 +67,8 @@ async def test_answer_requires_settings(missing):
         [],
         {"answer": "답변"},
         {"answer": " ", "notice_ids": []},
+        {"answer": "\x00", "notice_ids": []},
+        {"answer": " \x00\n\x00 ", "notice_ids": []},
         {"answer": None, "notice_ids": []},
         {"answer": "답변", "notice_ids": ["17"]},
         {"answer": "답변", "notice_ids": [True]},
@@ -77,6 +79,14 @@ async def test_answer_requires_settings(missing):
 async def test_answer_rejects_unexpected_response(body):
     with pytest.raises(ValueError, match="답변 응답"):
         await answer(lambda request: httpx.Response(200, json=body))
+
+
+async def test_nul_is_removed_from_answer():
+    body = {"answer": "오늘\x00까지\n입니다.\x00", "notice_ids": [17]}
+
+    result = await answer(lambda request: httpx.Response(200, json=body))
+
+    assert result == RagResult(answer="오늘까지\n입니다.", notice_ids=[17])
 
 
 async def test_answer_accepts_largest_database_id():

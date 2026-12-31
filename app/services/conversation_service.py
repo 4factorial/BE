@@ -138,10 +138,8 @@ class ConversationService:
     async def _save_turn(
         self, conversation_id: UUID, question: str, reply: ChatResponse
     ) -> ChatTurnResponse:
-        # PostgreSQL은 NUL 문자를 저장하지 못한다.
-        answer = reply.answer.replace("\x00", "")
         turn = await self._conversations.add_turn(
-            conversation_id, question, answer, reply.sources, reply.gen_time
+            conversation_id, question, reply.answer, reply.sources, reply.gen_time
         )
         if turn is None:
             raise _conversation_not_found()
