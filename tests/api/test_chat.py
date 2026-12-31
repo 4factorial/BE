@@ -26,7 +26,15 @@ def test_returns_contest_format(client, rag_client):
     assert_chat_format(response.json())
     assert response.json()["answer"] == "신청할 수 있습니다."
     assert response.json()["sources"] == ["https://example.com/notices/1"]
-    assert rag_client.calls == [("신청 가능한 공모전 알려줘", date(2026, 12, 18))]
+    assert rag_client.calls == [("신청 가능한 공모전 알려줘", date(2026, 12, 18), None)]
+
+
+def test_contest_api_always_searches_all_boards(client, rag_client):
+    response = client.post("/api/chat", json={"question": "공모전", "board": "academic"})
+
+    assert response.status_code == 200
+    assert_chat_format(response.json())
+    assert rag_client.calls[0][2] is None
 
 
 def test_sources_keep_order_without_duplicates_or_unknown_ids(client, rag_client):

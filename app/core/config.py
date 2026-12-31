@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     database_url: SecretStr
     rag_timeout_seconds: float = Field(gt=0)
 
+    ai_api_key: SecretStr | None = None
+    ai_base_url: str | None = None
+
     llm_api_key: SecretStr | None = None
     llm_base_url: str | None = None
     llm_model: str | None = None

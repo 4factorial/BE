@@ -6,6 +6,7 @@ from time import perf_counter
 
 from app.core.clock import KST
 from app.core.logging import get_logger, mask_personal_info
+from app.models.crawl_notice import Board
 from app.repositories.notice_repository import Notice, NoticeRepository
 from app.schemas.chat import ChatResponse
 from app.services.rag_client import RagClient
@@ -47,15 +48,17 @@ class ChatService:
         self._rag_client = rag_client
         self._rag_timeout_seconds = rag_timeout_seconds
 
-    async def answer(self, question: str, now: datetime) -> ChatResponse:
+    async def answer(
+        self, question: str, now: datetime, board: Board | None = None
+    ) -> ChatResponse:
         started_at = perf_counter()
         try:
             async with asyncio.timeout(self._rag_timeout_seconds):
-                result = await self._rag_client.answer(question, now.astimezone(KST).date())
+                result = await self._rag_client.answer(question, now.astimezone(KST).date(), board)
         except Exception:
             logger.warning("AI 답변 실패, 공지 검색 결과로 대체", exc_info=True)
             rag_finished_at = perf_counter()
-            answer, sources = await self._answer_from_notices(question)
+            answer, sources = await self._answer_from_notices(question, board)
         else:
             rag_finished_at = perf_counter()
             answer, sources = result.answer, await self._find_sources(result.notice_ids)
@@ -77,9 +80,11 @@ class ChatService:
         urls = await self._notices.get_source_urls(notice_ids)
         return [urls[notice_id] for notice_id in dict.fromkeys(notice_ids) if notice_id in urls]
 
-    async def _answer_from_notices(self, question: str) -> tuple[str, list[str]]:
+    async def _answer_from_notices(
+        self, question: str, board: Board | None
+    ) -> tuple[str, list[str]]:
         notices = await self._notices.search_by_title(
-            extract_keywords(question), FALLBACK_NOTICE_LIMIT
+            extract_keywords(question), FALLBACK_NOTICE_LIMIT, board
         )
         if not notices:
             return NOT_FOUND_ANSWER, []

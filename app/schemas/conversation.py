@@ -3,12 +3,14 @@ from uuid import UUID
 
 from pydantic import StrictBool
 
+from app.models.crawl_notice import Board
 from app.schemas.chat import Question
 from app.schemas.common import CamelModel
 
 
 class QuestionRequest(CamelModel):
     question: Question
+    board: Board | None = None
 
 
 class BookmarkRequest(CamelModel):

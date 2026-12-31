@@ -31,7 +31,7 @@ async def start_conversation(
     service: ConversationServiceDep,
     now: NowDep,
 ) -> BaseResponse[StartedConversation]:
-    return BaseResponse(data=await service.start(owner, request.question, now))
+    return BaseResponse(data=await service.start(owner, request.question, now, request.board))
 
 
 @router.get("")
@@ -88,7 +88,9 @@ async def ask_in_conversation(
     service: ConversationServiceDep,
     now: NowDep,
 ) -> BaseResponse[ChatTurnResponse]:
-    return BaseResponse(data=await service.ask(owner, conversation_id, request.question, now))
+    return BaseResponse(
+        data=await service.ask(owner, conversation_id, request.question, now, request.board)
+    )
 
 
 @router.get("/{conversationId}/turns")

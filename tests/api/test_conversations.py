@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.api.dependencies import get_conversation_repository, get_session
 from app.core.clock import KST
 from app.main import app
-from app.models import ChatTurn, Conversation
+from app.models import Board, ChatTurn, Conversation
 
 NOW = datetime(2026, 12, 18, 15, 0, tzinfo=KST)
 PATH = "/api/v1/conversations"
@@ -149,7 +149,38 @@ def test_next_question_is_added_and_listed_in_order(client, start, visitor, rag_
     assert response.json()["data"]["question"] == "둘째 질문"
     assert [t["question"] for t in turns.json()["data"]["content"]] == ["첫 질문", "둘째 질문"]
     assert turns.json()["data"]["totalElements"] == 2
-    assert [question for question, _ in rag_client.calls] == ["첫 질문", "둘째 질문"]
+    assert [question for question, *_ in rag_client.calls] == ["첫 질문", "둘째 질문"]
+
+
+@pytest.mark.parametrize(
+    ("scope", "board"),
+    [
+        ({}, None),
+        ({"board": None}, None),
+        ({"board": "general"}, Board.GENERAL),
+        ({"board": "academic"}, Board.ACADEMIC),
+    ],
+)
+def test_selected_board_is_passed_to_ai(client, repository, visitor, rag_client, scope, board):
+    payload = {"question": "질문"} | scope
+
+    started = client.post(PATH, json=payload, headers=visitor)
+    path = f"{PATH}/{started.json()['data']['id']}/turns"
+    asked = client.post(path, json=payload, headers=visitor)
+
+    assert [started.status_code, asked.status_code] == [201, 201]
+    assert [call[2] for call in rag_client.calls] == [board, board]
+
+
+@pytest.mark.parametrize(("board", "found"), [("general", True), ("academic", False)])
+def test_fallback_answer_uses_only_selected_board(
+    client, repository, visitor, rag_client, board, found
+):
+    rag_client.error = RuntimeError()
+
+    response = client.post(PATH, json={"question": "공모전", "board": board}, headers=visitor)
+
+    assert bool(response.json()["data"]["turn"]["sources"]) is found
 
 
 def test_ai_failure_is_saved_as_fallback_answer(start, rag_client):
@@ -273,9 +304,9 @@ def test_conversation_deleted_while_answering_returns_404(
     conversation_id = start().json()["data"]["id"]
     answer = rag_client.answer
 
-    async def delete_then_answer(question, today):
+    async def delete_then_answer(question, today, board):
         repository.conversations.clear()
-        return await answer(question, today)
+        return await answer(question, today, board)
 
     monkeypatch.setattr(rag_client, "answer", delete_then_answer)
 
@@ -419,6 +450,8 @@ def test_failed_first_question_does_not_issue_cookie(client, repository):
     [
         ("POST", "", {"question": " "}, "/question"),
         ("POST", "", {}, "/question"),
+        ("POST", "", {"question": "질문", "board": "all"}, "/board"),
+        ("POST", f"/{uuid4()}/turns", {"question": "질문", "board": ""}, "/board"),
         ("GET", "/search", None, "/q"),
         ("GET", "/search?q=%20", None, "/q"),
         ("GET", f"/search?q={'a' * 101}", None, "/q"),

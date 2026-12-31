@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.api.dependencies import get_notice_repository, get_rag_client
 from app.core.clock import KST, now_kst
 from app.main import app
+from app.models import Board
 from app.repositories.notice_repository import Notice
 from app.services.rag_client import RagResult
 
@@ -19,10 +20,10 @@ class FakeRagClient:
         self.result = RagResult(answer="신청할 수 있습니다.", notice_ids=[1])
         self.error: Exception | None = None
         self.delay_seconds = 0.0
-        self.calls: list[tuple[str, date]] = []
+        self.calls: list[tuple[str, date, Board | None]] = []
 
-    async def answer(self, question: str, today: date) -> RagResult:
-        self.calls.append((question, today))
+    async def answer(self, question: str, today: date, board: Board | None = None) -> RagResult:
+        self.calls.append((question, today, board))
         await asyncio.sleep(self.delay_seconds)
         if self.error is not None:
             raise self.error
@@ -45,8 +46,14 @@ class FakeNoticeRepository:
     async def get_source_urls(self, notice_ids: Sequence[int]) -> dict[int, str]:
         return {n.id: n.source_url for n in self.notices if n.id in notice_ids}
 
-    async def search_by_title(self, keywords: Sequence[str], limit: int) -> list[Notice]:
-        return [n for n in self.notices if any(word in n.title for word in keywords)][:limit]
+    async def search_by_title(
+        self, keywords: Sequence[str], limit: int, board: Board | None = None
+    ) -> list[Notice]:
+        return [
+            n
+            for n in self.notices
+            if any(word in n.title for word in keywords) and board in (None, n.board)
+        ][:limit]
 
 
 def make_notice(notice_id: int, title: str, end_at: datetime | None) -> Notice:
