@@ -25,28 +25,36 @@ class FakeSession:
         self.commits += 1
 
 
+def _position(conversation):
+    return conversation.updated_at, conversation.id
+
+
 class FakeConversationRepository:
     def __init__(self):
         self.conversations = []
         self.turns = []
+        self.created = 0
 
     def _owned(self, owner, keyword=None, bookmarked_only=False):
         return [
             c
-            for c in reversed(self.conversations)
+            for c in sorted(self.conversations, key=_position, reverse=True)
             if c.visitor_id in owner.visitor_ids
             and (keyword is None or keyword in c.title)
             and (c.is_bookmarked or not bookmarked_only)
         ]
 
     async def create(self, owner, title):
+        # 커서가 시각을 초 단위로 자르면 테스트가 실패하도록 마이크로초만 다르게 한다.
+        updated_at = NOW + timedelta(microseconds=self.created)
+        self.created += 1
         conversation = Conversation(
             id=uuid4(),
             visitor_id=owner.visitor_ids[0],
             title=title,
             is_bookmarked=False,
             created_at=NOW,
-            updated_at=NOW,
+            updated_at=updated_at,
         )
         self.conversations.append(conversation)
         return conversation
@@ -74,9 +82,11 @@ class FakeConversationRepository:
         return self._owned(owner, keyword, bookmarked_only)[offset : offset + limit]
 
     async def list_after(self, owner, cursor, limit):
-        owned = self._owned(owner)
-        start = [c.id for c in owned].index(cursor.id) + 1 if cursor else 0
-        return owned[start : start + limit]
+        return [
+            c
+            for c in self._owned(owner)
+            if cursor is None or _position(c) < (cursor.updated_at, cursor.id)
+        ][:limit]
 
     async def add_turn(self, conversation_id, question, answer, sources, gen_time):
         if all(c.id != conversation_id for c in self.conversations):
@@ -219,6 +229,19 @@ def test_list_continues_from_cursor(client, start, visitor):
     assert [first, second, third] == [["질문 4", "질문 3"], ["질문 2", "질문 1"], ["질문 0"]]
     assert last_cursor is None
     assert load(size=5)[1] is None
+
+
+def test_list_continues_after_cursor_conversation_is_deleted(client, start, visitor):
+    ids = [start(f"질문 {number}").json()["data"]["id"] for number in range(4)]
+    first = client.get(PATH, params={"size": 2}, headers=visitor).json()["data"]
+    assert [c["id"] for c in first["content"]] == [ids[3], ids[2]]
+
+    client.delete(f"{PATH}/{ids[2]}", headers=visitor)
+    response = client.get(PATH, params={"size": 2, "cursor": first["nextCursor"]}, headers=visitor)
+
+    assert response.status_code == 200
+    assert [c["id"] for c in response.json()["data"]["content"]] == [ids[1], ids[0]]
+    assert response.json()["data"]["nextCursor"] is None
 
 
 def test_other_visitor_cannot_see_or_ask(client, start, rag_client):
