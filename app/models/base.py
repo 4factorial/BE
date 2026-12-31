@@ -1,6 +1,8 @@
 from sqlalchemy import MetaData
 from sqlalchemy.orm import DeclarativeBase
 
+MAX_BIGINT = 2**63 - 1
+
 
 class Base(DeclarativeBase):
     metadata = MetaData(
