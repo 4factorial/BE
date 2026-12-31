@@ -7,7 +7,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.clock import KST
 from app.models import ChatTurn, Conversation, User
-from app.repositories.conversation_repository import ConversationRepository, Owner
+from app.repositories.conversation_repository import (
+    ConversationCursor,
+    ConversationRepository,
+    Owner,
+)
 from app.services.cleanup_service import CleanupService
 
 pytestmark = pytest.mark.anyio
@@ -84,6 +88,39 @@ async def test_recent_conversation_comes_first_and_new_turn_updates_order(sessio
     await repository.add_turn(old, "질문", "답변", ["https://example.com/1"], 10)
 
     assert [c.id for c in await repository.list_recent(owner, 0, 10)] == [old, new]
+
+
+async def test_cursor_neither_repeats_nor_skips_conversations(session):
+    owner = Owner(visitor_ids=(uuid4(), uuid4()))
+    ages = (1, 2, 2, 2, 3)
+    ids = {await make_conversation(session, owner, age=age) for age in ages}
+    await make_conversation(session, Owner(visitor_ids=(uuid4(),)), age=2)
+    session.expire_all()
+    repository = ConversationRepository(session)
+
+    seen, cursor = [], None
+    while found := await repository.list_after(owner, cursor, 2):
+        seen += found
+        cursor = ConversationCursor(found[-1].updated_at, found[-1].id)
+
+    assert {c.id for c in seen} == ids
+    assert [c.updated_at for c in seen] == [NOW - timedelta(hours=age) for age in ages]
+    assert [c.id for c in seen] == [c.id for c in await repository.list_recent(owner, 0, 10)]
+
+
+async def test_cursor_is_stable_when_list_changes(session):
+    owner = Owner(visitor_ids=(uuid4(),))
+    first, second, third = [await make_conversation(session, owner, age=age) for age in (1, 2, 3)]
+    session.expire_all()
+    repository = ConversationRepository(session)
+    [_, last] = await repository.list_after(owner, None, 2)
+    cursor = ConversationCursor(last.updated_at, last.id)
+
+    await make_conversation(session, owner, "새 방")
+    assert [c.id for c in await repository.list_after(owner, cursor, 2)] == [third]
+
+    await repository.delete(owner, second)
+    assert [c.id for c in await repository.list_after(owner, cursor, 2)] == [third]
 
 
 async def test_turns_are_listed_in_order(session):

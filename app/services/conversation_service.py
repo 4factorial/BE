@@ -1,4 +1,5 @@
-from datetime import datetime
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,9 +8,13 @@ from app.core.clock import KST
 from app.core.exceptions import NotFoundError
 from app.models.conversation import ChatTurn, Conversation
 from app.models.crawl_notice import Board
-from app.repositories.conversation_repository import ConversationRepository, Owner
+from app.repositories.conversation_repository import (
+    ConversationCursor,
+    ConversationRepository,
+    Owner,
+)
 from app.schemas.chat import ChatResponse
-from app.schemas.common import Page
+from app.schemas.common import CursorPage, Page
 from app.schemas.conversation import ChatTurnResponse, ConversationSummary, StartedConversation
 from app.services.chat_service import ChatService
 
@@ -50,6 +55,18 @@ class ConversationService:
         return await self._save_turn(conversation_id, question, reply)
 
     async def list_conversations(
+        self, owner: Owner, cursor: str | None, size: int
+    ) -> CursorPage[ConversationSummary]:
+        after = decode_cursor(cursor) if cursor is not None else None
+        # 다음 목록이 있는지 알기 위해 하나 더 조회한다.
+        found = await self._conversations.list_after(owner, after, size + 1)
+        conversations = found[:size]
+        return CursorPage[ConversationSummary](
+            content=[_to_summary(conversation) for conversation in conversations],
+            next_cursor=encode_cursor(conversations[-1]) if len(found) > size else None,
+        )
+
+    async def find_conversations(
         self,
         owner: Owner,
         page: int,
@@ -126,6 +143,22 @@ def make_title(question: str) -> str:
     if len(title) <= TITLE_MAX_LENGTH:
         return title
     return f"{title[: TITLE_MAX_LENGTH - 1].rstrip()}…"
+
+
+def encode_cursor(conversation: Conversation) -> str:
+    position = f"{conversation.updated_at.isoformat()}|{conversation.id}"
+    return urlsafe_b64encode(position.encode()).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> ConversationCursor:
+    try:
+        position = urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        updated_at, conversation_id = position.split("|")
+        return ConversationCursor(
+            datetime.fromisoformat(updated_at).astimezone(UTC), UUID(conversation_id)
+        )
+    except (ValueError, OverflowError) as error:
+        raise ValueError("커서가 올바르지 않습니다.") from error
 
 
 def _conversation_not_found() -> NotFoundError:

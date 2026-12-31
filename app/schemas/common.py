@@ -22,6 +22,11 @@ class Page[T](CamelModel):
     total_pages: int
 
 
+class CursorPage[T](CamelModel):
+    content: list[T]
+    next_cursor: str | None
+
+
 class FieldErrorDetail(CamelModel):
     pointer: str
     code: str

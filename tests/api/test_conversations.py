@@ -25,28 +25,36 @@ class FakeSession:
         self.commits += 1
 
 
+def _position(conversation):
+    return conversation.updated_at, conversation.id
+
+
 class FakeConversationRepository:
     def __init__(self):
         self.conversations = []
         self.turns = []
+        self.created = 0
 
     def _owned(self, owner, keyword=None, bookmarked_only=False):
         return [
             c
-            for c in reversed(self.conversations)
+            for c in sorted(self.conversations, key=_position, reverse=True)
             if c.visitor_id in owner.visitor_ids
             and (keyword is None or keyword in c.title)
             and (c.is_bookmarked or not bookmarked_only)
         ]
 
     async def create(self, owner, title):
+        # 커서가 시각을 초 단위로 자르면 테스트가 실패하도록 마이크로초만 다르게 한다.
+        updated_at = NOW + timedelta(microseconds=self.created)
+        self.created += 1
         conversation = Conversation(
             id=uuid4(),
             visitor_id=owner.visitor_ids[0],
             title=title,
             is_bookmarked=False,
             created_at=NOW,
-            updated_at=NOW,
+            updated_at=updated_at,
         )
         self.conversations.append(conversation)
         return conversation
@@ -72,6 +80,13 @@ class FakeConversationRepository:
 
     async def list_recent(self, owner, offset, limit, keyword=None, bookmarked_only=False):
         return self._owned(owner, keyword, bookmarked_only)[offset : offset + limit]
+
+    async def list_after(self, owner, cursor, limit):
+        return [
+            c
+            for c in self._owned(owner)
+            if cursor is None or _position(c) < (cursor.updated_at, cursor.id)
+        ][:limit]
 
     async def add_turn(self, conversation_id, question, answer, sources, gen_time):
         if all(c.id != conversation_id for c in self.conversations):
@@ -190,12 +205,43 @@ def test_list_and_search(client, start, visitor):
 
     listed = client.get(PATH, headers=visitor).json()["data"]
     found = client.get(f"{PATH}/search", params={"q": " 장학금 "}, headers=visitor).json()["data"]
-    past_end = client.get(PATH, params={"page": 10**30}, headers=visitor)
+    past_end = client.get(f"{PATH}/search", params={"q": "장학금", "page": 10**30}, headers=visitor)
 
     assert [c["title"] for c in listed["content"]] == ["장학금 신청", "공모전 일정"]
     assert [c["title"] for c in found["content"]] == ["장학금 신청"]
     assert found["totalElements"] == 1
     assert past_end.json()["data"]["content"] == []
+
+
+def test_list_continues_from_cursor(client, start, visitor):
+    for number in range(5):
+        start(f"질문 {number}")
+
+    def load(**params):
+        data = client.get(PATH, params={"size": 2} | params, headers=visitor).json()["data"]
+        assert set(data) == {"content", "nextCursor"}
+        return [c["title"] for c in data["content"]], data["nextCursor"]
+
+    first, cursor = load()
+    second, next_cursor = load(cursor=cursor)
+    third, last_cursor = load(cursor=next_cursor)
+
+    assert [first, second, third] == [["질문 4", "질문 3"], ["질문 2", "질문 1"], ["질문 0"]]
+    assert last_cursor is None
+    assert load(size=5)[1] is None
+
+
+def test_list_continues_after_cursor_conversation_is_deleted(client, start, visitor):
+    ids = [start(f"질문 {number}").json()["data"]["id"] for number in range(4)]
+    first = client.get(PATH, params={"size": 2}, headers=visitor).json()["data"]
+    assert [c["id"] for c in first["content"]] == [ids[3], ids[2]]
+
+    client.delete(f"{PATH}/{ids[2]}", headers=visitor)
+    response = client.get(PATH, params={"size": 2, "cursor": first["nextCursor"]}, headers=visitor)
+
+    assert response.status_code == 200
+    assert [c["id"] for c in response.json()["data"]["content"]] == [ids[1], ids[0]]
+    assert response.json()["data"]["nextCursor"] is None
 
 
 def test_other_visitor_cannot_see_or_ask(client, start, rag_client):
@@ -287,7 +333,7 @@ def test_other_visitor_cannot_delete(client, start, visitor):
 
     assert response.status_code == 404
     assert response.json()["code"] == "COMMON_NOT_FOUND"
-    assert client.get(PATH, headers=visitor).json()["data"]["totalElements"] == 1
+    assert len(client.get(PATH, headers=visitor).json()["data"]["content"]) == 1
 
 
 def test_conversation_deleted_while_answering_returns_404(
@@ -394,7 +440,7 @@ def test_first_list_issues_session_cookie_used_by_next_requests(browser):
     started = browser.post(PATH, json={"question": "첫 질문"})
     path = f"{PATH}/{started.json()['data']['id']}"
     listed = browser.get(PATH)
-    assert listed.json()["data"]["totalElements"] == 1
+    assert len(listed.json()["data"]["content"]) == 1
     assert browser.get(f"{path}/turns").status_code == 200
     assert browser.delete(path).status_code == 204
     for later in (started, listed):
@@ -426,7 +472,7 @@ async def test_two_tabs_asking_first_question_at_once_share_conversations(
         ]
 
     assert [response.status_code for response in responses] == [201, 201]
-    assert listed.json()["data"]["totalElements"] == 2
+    assert len(listed.json()["data"]["content"]) == 2
     assert [response.status_code for response in turns] == [200, 200]
 
 
@@ -436,16 +482,16 @@ async def test_conversation_survives_late_first_response_of_other_tab(
 ):
     arrived, released = asyncio.Event(), asyncio.Event()
 
-    async def count_after_release(owner, keyword=None, bookmarked_only=False):
+    async def list_after_release(owner, cursor, limit):
         arrived.set()
         await released.wait()
-        return 0
+        return []
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://testserver"
     ) as browser:
         with monkeypatch.context() as patch:
-            patch.setattr(repository, "count", count_after_release)
+            patch.setattr(repository, "list_after", list_after_release)
             late_response = asyncio.create_task(browser.get(PATH))
             await arrived.wait()
         await browser.get(PATH)
@@ -456,7 +502,7 @@ async def test_conversation_survives_late_first_response_of_other_tab(
         listed = await browser.get(PATH)
         turns = await browser.get(f"{PATH}/{started.json()['data']['id']}/turns")
 
-    assert listed.json()["data"]["totalElements"] == 1
+    assert len(listed.json()["data"]["content"]) == 1
     assert turns.status_code == 200
 
 
@@ -507,6 +553,9 @@ def test_failed_first_question_does_not_issue_cookie(client, repository):
         ("GET", "/search?q=%20", None, "/q"),
         ("GET", f"/search?q={'a' * 101}", None, "/q"),
         ("GET", "?size=101", None, "/size"),
+        ("GET", "?cursor=", None, "/cursor"),
+        ("GET", "?cursor=abc", None, "/cursor"),
+        ("GET", "?cursor=%ED%95%9C%EA%B8%80", None, "/cursor"),
         ("GET", "/abc/turns", None, "/conversationId"),
         ("GET", "/bookmarks?size=101", None, "/size"),
         ("PATCH", "/abc", {"isBookmarked": True}, "/conversationId"),

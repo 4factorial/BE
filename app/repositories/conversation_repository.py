@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.conversation import ChatTurn, Conversation
@@ -18,6 +18,12 @@ class Owner:
     def __post_init__(self) -> None:
         if bool(self.visitor_ids) == (self.user_id is not None):
             raise ValueError("대화의 주인은 방문자와 사용자 중 하나여야 합니다.")
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationCursor:
+    updated_at: datetime
+    id: UUID
 
 
 class ConversationRepository:
@@ -73,6 +79,20 @@ class ConversationRepository:
             .where(*_filters(owner, keyword, bookmarked_only))
         )
         return await self._session.scalar(statement) or 0
+
+    async def list_after(
+        self, owner: Owner, cursor: ConversationCursor | None, limit: int
+    ) -> Sequence[Conversation]:
+        statement = (
+            select(Conversation)
+            .where(_is_owned_by(owner))
+            .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+            .limit(limit)
+        )
+        if cursor is not None:
+            position = tuple_(Conversation.updated_at, Conversation.id)
+            statement = statement.where(position < (cursor.updated_at, cursor.id))
+        return (await self._session.scalars(statement)).all()
 
     async def list_recent(
         self,
