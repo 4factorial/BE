@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -316,6 +317,65 @@ def test_conversation_deleted_while_answering_returns_404(
 
     assert response.status_code == 404
     assert response.json()["code"] == "COMMON_NOT_FOUND"
+
+
+async def post_and_disconnect(path, visitor, generating):
+    """AI가 답변을 만들기 시작하면 연결을 끊는 브라우저를 흉내 내고 응답 상태를 돌려준다."""
+    body = json.dumps({"question": "질문"}).encode()
+    messages = [{"type": "http.request", "body": body, "more_body": False}]
+    sent = []
+
+    async def receive():
+        if messages:
+            return messages.pop()
+        await generating.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"cookie", visitor["Cookie"].encode())],
+        "client": ("test", 1),
+        "server": ("testserver", 443),
+    }
+    await app(scope, receive, send)
+    return sent[0]["status"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("in_conversation", [False, True])
+async def test_disconnect_stops_answer_and_saves_nothing(
+    client, start, visitor, repository, session, rag_client, monkeypatch, in_conversation
+):
+    path = PATH
+    if in_conversation:
+        path = f"{PATH}/{start('첫 질문').json()['data']['id']}/turns"
+    saved = len(repository.conversations), len(repository.turns)
+    generating, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def answer_until_cancelled(question, today, board):
+        generating.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(rag_client, "answer", answer_until_cancelled)
+
+    assert await post_and_disconnect(path, visitor, generating) == 499
+    assert cancelled.is_set()
+    assert (len(repository.conversations), len(repository.turns)) == saved
 
 
 @pytest.fixture
