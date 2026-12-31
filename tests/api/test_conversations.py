@@ -10,7 +10,6 @@ from app.api.dependencies import get_conversation_repository, get_session
 from app.core.clock import KST
 from app.main import app
 from app.models import ChatTurn, Conversation
-from app.repositories.conversation_repository import Owner
 
 NOW = datetime(2026, 12, 18, 15, 0, tzinfo=KST)
 PATH = "/api/v1/conversations"
@@ -33,15 +32,13 @@ class FakeConversationRepository:
         return [
             c
             for c in reversed(self.conversations)
-            if Owner(visitor_id=c.visitor_id, user_id=c.user_id) == owner
-            and (keyword is None or keyword in c.title)
+            if c.visitor_id in owner.visitor_ids and (keyword is None or keyword in c.title)
         ]
 
     async def create(self, owner, title):
         conversation = Conversation(
             id=uuid4(),
-            visitor_id=owner.visitor_id,
-            user_id=owner.user_id,
+            visitor_id=owner.visitor_ids[0],
             title=title,
             created_at=NOW,
             updated_at=NOW,
@@ -237,11 +234,17 @@ def browser(client, repository):
     return TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
 
 
+def issued_visitor_id(response):
+    [(name, value)] = response.cookies.items()
+    assert name.startswith("visitor_id_")
+    return value
+
+
 def test_first_list_issues_session_cookie_used_by_next_requests(browser):
     response = browser.get(PATH)
 
     cookie = response.headers["set-cookie"]
-    visitor_id = response.cookies["visitor_id"]
+    visitor_id = issued_visitor_id(response)
     assert UUID(visitor_id).version == 4
     assert visitor_id not in response.text
     assert all(part in cookie for part in ("HttpOnly", "Secure", "SameSite=lax", "Path=/api"))
@@ -260,15 +263,17 @@ def test_first_list_issues_session_cookie_used_by_next_requests(browser):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("list_first", [True, False])
 async def test_two_tabs_asking_first_question_at_once_share_conversations(
-    client, repository, rag_client
+    client, repository, rag_client, list_first
 ):
     rag_client.delay_seconds = 0.05
     # 쿠키 저장소가 하나인 클라이언트로 같은 브라우저의 두 탭을 흉내 낸다.
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://testserver"
     ) as browser:
-        await asyncio.gather(browser.get(PATH), browser.get(PATH))
+        if list_first:
+            await asyncio.gather(browser.get(PATH), browser.get(PATH))
         responses = await asyncio.gather(
             browser.post(PATH, json={"question": "첫째 탭"}),
             browser.post(PATH, json={"question": "둘째 탭"}),
@@ -282,6 +287,36 @@ async def test_two_tabs_asking_first_question_at_once_share_conversations(
     assert [response.status_code for response in responses] == [201, 201]
     assert listed.json()["data"]["totalElements"] == 2
     assert [response.status_code for response in turns] == [200, 200]
+
+
+@pytest.mark.anyio
+async def test_conversation_survives_late_first_response_of_other_tab(
+    client, repository, monkeypatch
+):
+    arrived, released = asyncio.Event(), asyncio.Event()
+
+    async def count_after_release(owner, keyword=None):
+        arrived.set()
+        await released.wait()
+        return 0
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://testserver"
+    ) as browser:
+        with monkeypatch.context() as patch:
+            patch.setattr(repository, "count", count_after_release)
+            late_response = asyncio.create_task(browser.get(PATH))
+            await arrived.wait()
+        await browser.get(PATH)
+        started = await browser.post(PATH, json={"question": "첫 질문"})
+        released.set()
+        assert "set-cookie" in (await late_response).headers
+
+        listed = await browser.get(PATH)
+        turns = await browser.get(f"{PATH}/{started.json()['data']['id']}/turns")
+
+    assert listed.json()["data"]["totalElements"] == 1
+    assert turns.status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -301,7 +336,7 @@ def test_without_valid_cookie_nothing_is_visible(client, start, headers):
     for response in (listed, found):
         assert response.status_code == 200
         assert response.json()["data"]["content"] == []
-        assert "visitor_id" in response.cookies
+        assert issued_visitor_id(response)
     assert client.get(f"{path}/turns", headers=headers).status_code == 404
     assert client.delete(path, headers=headers).status_code == 404
 
@@ -310,7 +345,7 @@ def test_first_question_without_valid_cookie_also_issues_cookie(client, reposito
     response = client.post(PATH, json={"question": "질문"}, headers={"Cookie": "visitor_id=abc"})
 
     assert response.status_code == 201
-    assert response.cookies["visitor_id"] == str(repository.conversations[0].visitor_id)
+    assert issued_visitor_id(response) == str(repository.conversations[0].visitor_id)
 
 
 def test_failed_first_question_does_not_issue_cookie(client, repository):

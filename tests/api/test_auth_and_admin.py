@@ -1,6 +1,8 @@
+import asyncio
 from datetime import datetime, timedelta
 from hashlib import sha256
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -13,7 +15,8 @@ from app.api.dependencies import (
 from app.core.clock import KST
 from app.main import app
 from app.models import User
-from app.services.auth_service import password_hasher
+from app.services import auth_service
+from app.services.auth_service import MAX_PENDING_LOGINS, password_hasher
 
 NOW = datetime(2026, 12, 18, 15, 0, tzinfo=KST)
 LOGIN = "/api/v1/auth/login"
@@ -158,6 +161,36 @@ def test_login_failures_look_the_same(browser, name, password):
         "data": None,
     }
     assert "set-cookie" not in response.headers
+
+
+@pytest.mark.anyio
+async def test_excess_logins_are_rejected_without_waiting(users, monkeypatch):
+    all_arrived, released = asyncio.Barrier(MAX_PENDING_LOGINS + 1), asyncio.Event()
+
+    async def find_nobody_after_release(email):
+        await all_arrived.wait()
+        await released.wait()
+
+    # 세마포어는 처음 기다린 이벤트 루프에 묶이므로 이 테스트에서 쓸 것을 따로 만든다.
+    monkeypatch.setattr(auth_service, "hash_slots", asyncio.Semaphore(2))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://testserver"
+    ) as browser:
+        with monkeypatch.context() as patch:
+            patch.setattr(users, "get_by_email", find_nobody_after_release)
+            pending = [
+                asyncio.create_task(login(browser, "nobody")) for _ in range(MAX_PENDING_LOGINS)
+            ]
+            await all_arrived.wait()
+            rejected = await asyncio.wait_for(login(browser), timeout=1)
+            released.set()
+            accepted = await asyncio.gather(*pending)
+        after = await login(browser)
+
+    assert rejected.status_code == 429
+    assert rejected.json()["code"] == "COMMON_TOO_MANY_REQUESTS"
+    assert [response.status_code for response in accepted] == [401] * MAX_PENDING_LOGINS
+    assert after.status_code == 200
 
 
 def test_broken_password_hash_cannot_log_in(browser, users):

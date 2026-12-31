@@ -19,4 +19,4 @@ def test_owner_must_be_exactly_one():
     with pytest.raises(ValueError):
         Owner()
     with pytest.raises(ValueError):
-        Owner(visitor_id=uuid4(), user_id=1)
+        Owner(visitor_ids=(uuid4(),), user_id=1)

@@ -34,8 +34,8 @@ async def test_conversations_are_visible_only_to_their_owner(session):
     session.add(user)
     await session.flush()
     visitor, other, member = (
-        Owner(visitor_id=uuid4()),
-        Owner(visitor_id=uuid4()),
+        Owner(visitor_ids=(uuid4(),)),
+        Owner(visitor_ids=(uuid4(),)),
         Owner(user_id=user.id),
     )
     ids = {
@@ -55,8 +55,25 @@ async def test_conversations_are_visible_only_to_their_owner(session):
     assert await repository.count(other) == 0
 
 
+async def test_owner_with_several_visitor_ids_sees_all_their_conversations(session):
+    first, second = uuid4(), uuid4()
+    ids = [
+        await make_conversation(session, Owner(visitor_ids=(visitor_id,)), age=age)
+        for age, visitor_id in enumerate((first, second))
+    ]
+    await make_conversation(session, Owner(visitor_ids=(uuid4(),)))
+    owner = Owner(visitor_ids=(second, first))
+    repository = ConversationRepository(session)
+
+    assert await repository.count(owner) == 2
+    assert [c.id for c in await repository.list_recent(owner, 0, 10)] == ids
+    for conversation_id in ids:
+        assert await repository.exists(owner, conversation_id)
+        assert await repository.delete(owner, conversation_id)
+
+
 async def test_recent_conversation_comes_first_and_new_turn_updates_order(session):
-    owner = Owner(visitor_id=uuid4())
+    owner = Owner(visitor_ids=(uuid4(),))
     old = await make_conversation(session, owner, age=2)
     new = await make_conversation(session, owner, age=1)
     repository = ConversationRepository(session)
@@ -70,7 +87,7 @@ async def test_recent_conversation_comes_first_and_new_turn_updates_order(sessio
 
 
 async def test_turns_are_listed_in_order(session):
-    owner = Owner(visitor_id=uuid4())
+    owner = Owner(visitor_ids=(uuid4(),))
     conversation_id = await make_conversation(
         session, owner, turns=[("첫째", "1"), ("둘째", "2"), ("셋째", "3")]
     )
@@ -83,7 +100,7 @@ async def test_turns_are_listed_in_order(session):
 
 
 async def test_search_covers_title_question_answer_and_escapes_wildcards(session):
-    owner = Owner(visitor_id=uuid4())
+    owner = Owner(visitor_ids=(uuid4(),))
     title = await make_conversation(session, owner, "TOEIC 안내", age=0)
     question = await make_conversation(session, owner, age=1, turns=[("toeic 언제?", "내일")])
     answer = await make_conversation(
@@ -126,12 +143,12 @@ async def test_database_rejects_uppercase_email(session):
 
 
 async def test_delete_removes_only_own_conversation_and_its_turns(session):
-    owner = Owner(visitor_id=uuid4())
+    owner = Owner(visitor_ids=(uuid4(),))
     deleted = await make_conversation(session, owner, turns=[("질문", "답변")])
     kept = await make_conversation(session, owner, turns=[("질문", "답변")])
     repository = ConversationRepository(session)
 
-    assert not await repository.delete(Owner(visitor_id=uuid4()), deleted)
+    assert not await repository.delete(Owner(visitor_ids=(uuid4(),)), deleted)
     assert await repository.delete(owner, deleted)
 
     assert [c.id for c in await repository.list_recent(owner, 0, 10)] == [kept]
@@ -143,7 +160,7 @@ async def test_cleanup_deletes_only_anonymous_conversations_older_than_three_day
     user = User(email="student@kau.kr", password_hash="hash")
     session.add(user)
     await session.flush()
-    visitor, member = Owner(visitor_id=uuid4()), Owner(user_id=user.id)
+    visitor, member = Owner(visitor_ids=(uuid4(),)), Owner(user_id=user.id)
     await make_conversation(session, visitor, age=72.01, turns=[("질문", "답변")])
     boundary = await make_conversation(session, visitor, age=72)
     recent = await make_conversation(session, visitor, age=1)

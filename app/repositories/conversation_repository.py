@@ -11,11 +11,12 @@ from app.models.conversation import ChatTurn, Conversation
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Owner:
-    visitor_id: UUID | None = None
+    # 한 브라우저의 여러 탭이 동시에 접속하면 방문자 ID가 둘 이상일 수 있다.
+    visitor_ids: tuple[UUID, ...] = ()
     user_id: int | None = None
 
     def __post_init__(self) -> None:
-        if (self.visitor_id is None) == (self.user_id is None):
+        if bool(self.visitor_ids) == (self.user_id is not None):
             raise ValueError("대화의 주인은 방문자와 사용자 중 하나여야 합니다.")
 
 
@@ -24,7 +25,8 @@ class ConversationRepository:
         self._session = session
 
     async def create(self, owner: Owner, title: str) -> Conversation:
-        conversation = Conversation(visitor_id=owner.visitor_id, user_id=owner.user_id, title=title)
+        visitor_id = owner.visitor_ids[0] if owner.visitor_ids else None
+        conversation = Conversation(visitor_id=visitor_id, user_id=owner.user_id, title=title)
         self._session.add(conversation)
         await self._session.flush()
         return conversation
@@ -120,7 +122,7 @@ class ConversationRepository:
 def _is_owned_by(owner: Owner) -> ColumnElement[bool]:
     if owner.user_id is not None:
         return Conversation.user_id == owner.user_id
-    return Conversation.visitor_id == owner.visitor_id
+    return Conversation.visitor_id.in_(owner.visitor_ids)
 
 
 def _filters(owner: Owner, keyword: str | None) -> list[ColumnElement[bool]]:

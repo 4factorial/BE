@@ -8,6 +8,7 @@ class ErrorCode(StrEnum):
     NOT_FOUND = "COMMON_NOT_FOUND"
     METHOD_NOT_ALLOWED = "COMMON_METHOD_NOT_ALLOWED"
     VALIDATION_FAILED = "COMMON_VALIDATION_FAILED"
+    TOO_MANY_REQUESTS = "COMMON_TOO_MANY_REQUESTS"
     INTERNAL_ERROR = "COMMON_INTERNAL_ERROR"
     SERVICE_UNAVAILABLE = "COMMON_SERVICE_UNAVAILABLE"
 
@@ -38,6 +39,12 @@ class NotFoundError(AppError):
     status_code = 404
     code = ErrorCode.NOT_FOUND
     message = "대상을 찾을 수 없습니다."
+
+
+class TooManyRequestsError(AppError):
+    status_code = 429
+    code = ErrorCode.TOO_MANY_REQUESTS
+    message = "요청이 많습니다. 잠시 후 다시 시도해 주세요."
 
 
 class ServiceUnavailableError(AppError):

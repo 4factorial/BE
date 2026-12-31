@@ -1,5 +1,6 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import datetime
+from secrets import token_hex
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -119,31 +120,37 @@ def require_admin(user: CurrentUserDep) -> User:
 
 
 # 학생 로그인을 붙일 때는 여기서 로그인 세션을 먼저 확인해 Owner(user_id=...)를 돌려준다.
-def get_owner(
-    response: Response,
-    visitor_id: Annotated[str | None, Cookie(alias=VISITOR_COOKIE, include_in_schema=False)] = None,
-) -> Owner:
+def get_owner(request: Request, response: Response) -> Owner:
     # 방문자마다 다른 응답이 프록시에 캐시되지 않게 한다.
     response.headers["Cache-Control"] = "no-store"
-    current_id = _parse_visitor_id(visitor_id)
-    if current_id is None:
-        # 답변을 기다리는 사이 다른 탭이 새 ID를 받지 않게, 질문 전에 부르는 목록 조회부터 발급한다.
-        current_id = uuid4()
+    visitor_ids = _parse_visitor_ids(request.cookies)
+    if not visitor_ids:
+        visitor_ids = (uuid4(),)
+        # 여러 탭이 동시에 발급받아도 서로 덮어쓰지 않게 이름을 매번 다르게 한다.
         # 만료 시각을 주지 않아 브라우저를 닫으면 사라진다.
         response.set_cookie(
-            VISITOR_COOKIE,
-            str(current_id),
+            f"{VISITOR_COOKIE}_{token_hex(4)}",
+            str(visitor_ids[0]),
             path="/api",
             secure=True,
             httponly=True,
             samesite="lax",
         )
-    return Owner(visitor_id=current_id)
+    return Owner(visitor_ids=visitor_ids)
 
 
-def _parse_visitor_id(value: str | None) -> UUID | None:
+def _parse_visitor_ids(cookies: Mapping[str, str]) -> tuple[UUID, ...]:
+    parsed = (
+        _parse_visitor_id(value)
+        for name, value in cookies.items()
+        if name.startswith(VISITOR_COOKIE)
+    )
+    return tuple(visitor_id for visitor_id in parsed if visitor_id is not None)
+
+
+def _parse_visitor_id(value: str) -> UUID | None:
     try:
-        visitor_id = UUID(value or "")
+        visitor_id = UUID(value)
     except ValueError:
         return None
     return visitor_id if visitor_id.version == 4 else None
