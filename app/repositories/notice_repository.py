@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
 from app.models.analysis_record import AnalysisRecord
-from app.models.crawl_notice import CrawlNotice, CrawlStatus
+from app.models.crawl_notice import Board, CrawlNotice, CrawlStatus
 
 IS_VISIBLE = CrawlNotice.status.in_([CrawlStatus.OK, CrawlStatus.REVIEW_REQUIRED])
 IS_SAME_NOTICE = and_(
@@ -89,7 +89,9 @@ class NoticeRepository:
         rows = await self._session.execute(statement)
         return {notice_id: source_url for notice_id, source_url in rows}
 
-    async def search_by_title(self, keywords: Sequence[str], limit: int) -> list[Notice]:
+    async def search_by_title(
+        self, keywords: Sequence[str], limit: int, board: Board | None = None
+    ) -> list[Notice]:
         if not keywords:
             return []
         matches = [CrawlNotice.title.icontains(keyword, autoescape=True) for keyword in keywords]
@@ -105,6 +107,8 @@ class NoticeRepository:
             )
             .limit(limit)
         )
+        if board is not None:
+            statement = statement.where(CrawlNotice.category == board)
         rows = await self._session.execute(statement)
         return [to_notice(crawled, record) for crawled, record in rows]
 

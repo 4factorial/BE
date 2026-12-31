@@ -17,13 +17,13 @@
 | 메서드와 경로 | 용도 |
 | --- | --- |
 | `POST /api/chat` | 질문 답변 (심사용). 대화를 저장하지 않는다 |
-| `POST /api/v1/conversations` | 첫 질문으로 대화방 생성, 답변 반환 |
+| `POST /api/v1/conversations` | 첫 질문으로 대화방 생성, 답변 반환. `board`로 검색 범위 선택 |
 | `GET /api/v1/conversations` | 내 대화방 목록 (최근 대화순) |
 | `GET /api/v1/conversations/search?q=` | 내 대화방 검색 (제목·질문·답변) |
 | `GET /api/v1/conversations/bookmarks` | 북마크한 내 대화방 목록 (최근 대화순) |
 | `PATCH /api/v1/conversations/{conversationId}` | 대화방 북마크 설정·취소 (`isBookmarked`) |
 | `DELETE /api/v1/conversations/{conversationId}` | 대화방과 그 안의 대화 삭제 |
-| `POST /api/v1/conversations/{conversationId}/turns` | 대화방에서 이어서 질문 |
+| `POST /api/v1/conversations/{conversationId}/turns` | 대화방에서 이어서 질문. `board`로 검색 범위 선택 |
 | `GET /api/v1/conversations/{conversationId}/turns` | 대화방의 질문·답변 목록 (오래된 순) |
 | `POST /api/v1/auth/login` | 이메일·비밀번호 로그인 |
 | `POST /api/v1/auth/logout` | 로그아웃 |
@@ -47,6 +47,7 @@
 
 - 관련 공지가 없으면 `200`으로 찾지 못했다고 답하고 `sources`는 `[]`다.
 - AI 호출이 실패하거나 늦으면 DB에서 찾은 공지로 답한다. DB도 쓸 수 없을 때만 `503`이다.
+- 대화방 질문의 `board`는 `general`(일반공지)이나 `academic`(학사공지)이다. 생략하거나 `null`이면 전체 공지에서 찾는다. `/api/chat`은 항상 전체에서 찾는다.
 - 로그인 없이 쓰는 대화의 주인은 `visitor_id_<임의 값>` 쿠키로 구분한다. 서버가 대화방 API의 첫 호출에 발급하고 브라우저를 닫으면 사라진다. 여러 탭이 동시에 접속해 쿠키가 둘 이상 생기면 모두 같은 방문자로 본다. 프론트는 페이지를 열 때 `GET /api/v1/conversations`를 먼저 부르고, `/api`를 프론트 주소 아래로 프록시하고 `/api/...` 상대 경로로 호출한다.
 - 나머지 API와 모든 오류 응답은 `code`, `message`, `data` 형식이다. `/health`의 정상 응답은 예외다.
 
@@ -181,7 +182,9 @@ uv run pytest
 | `python -m app.cleaner` | 완료. 마지막 대화부터 3일 지난 익명 대화방을 지운다 |
 | 로그인·로그아웃·로그인 상태 확인, 관리자용 익명 대화 삭제 API | 완료 |
 | 학교 이메일 로그인 (학생용) | 회원가입, 이메일 인증, 로그인한 사용자의 대화 저장은 미구현 |
-| `RagClient.answer`, `RagClient.analyze` | 미구현. 지금은 항상 대체 답변이 나간다 |
+| `RagClient.answer` | AI 서버의 `/v1/answer` 호출까지 완료. AI 서버가 답변 생성과 `board`를 지원하기 전에는 대체 답변이 나간다 |
+| 질문의 공지 범위 선택(`board`) | 완료. 대체 답변에도 적용된다 |
+| `RagClient.analyze` | 미구현 |
 | `RagClient.embed` | 완료. OpenAI 호환 임베딩 API를 호출한다. 아직 호출하는 곳은 없다 |
 | 공지 자르기, 조각 임베딩 저장 | 미구현. 자르는 방식 논의 중 |
 | `python -m app.analyzer` | 새 공지에 ID를 붙여 등록하는 것까지 완료. AI 분석 결과 저장은 미구현 |

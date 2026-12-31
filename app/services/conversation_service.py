@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clock import KST
 from app.core.exceptions import NotFoundError
 from app.models.conversation import ChatTurn, Conversation
+from app.models.crawl_notice import Board
 from app.repositories.conversation_repository import ConversationRepository, Owner
 from app.schemas.chat import ChatResponse
 from app.schemas.common import Page
@@ -26,19 +27,26 @@ class ConversationService:
         self._conversations = conversations
         self._chat_service = chat_service
 
-    async def start(self, owner: Owner, question: str, now: datetime) -> StartedConversation:
-        reply = await self._chat_service.answer(question, now)
+    async def start(
+        self, owner: Owner, question: str, now: datetime, board: Board | None = None
+    ) -> StartedConversation:
+        reply = await self._chat_service.answer(question, now, board)
         conversation = await self._conversations.create(owner, make_title(question))
         turn = await self._save_turn(conversation.id, question, reply)
         return StartedConversation(**_to_summary(conversation).model_dump(), turn=turn)
 
     async def ask(
-        self, owner: Owner, conversation_id: UUID, question: str, now: datetime
+        self,
+        owner: Owner,
+        conversation_id: UUID,
+        question: str,
+        now: datetime,
+        board: Board | None = None,
     ) -> ChatTurnResponse:
         await self._ensure_exists(owner, conversation_id)
         # AI 답변을 기다리는 동안 DB 연결을 붙잡지 않게 돌려준다.
         await self._session.commit()
-        reply = await self._chat_service.answer(question, now)
+        reply = await self._chat_service.answer(question, now, board)
         return await self._save_turn(conversation_id, question, reply)
 
     async def list_conversations(

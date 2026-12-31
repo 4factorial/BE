@@ -6,7 +6,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import KST
-from app.models import AnalysisRecord, CrawlNotice
+from app.models import AnalysisRecord, Board, CrawlNotice
 from app.repositories.notice_repository import (
     NoticeRepository,
     extract_attachment_text,
@@ -147,3 +147,22 @@ async def test_search_finds_unregistered_notices_and_escapes_wildcards(session):
     ]
     assert await repository.search_by_title(["%"], 10) == []
     assert await repository.search_by_title([], 10) == []
+
+
+@pytest.mark.anyio
+async def test_search_is_limited_to_selected_board(session):
+    session.add_all(
+        [
+            make_crawled(1, "장학금 일반"),
+            make_crawled(2, "장학금 학사", notice_id="academic:2", category="academic"),
+        ]
+    )
+    await session.flush()
+    repository = NoticeRepository(session)
+
+    async def search(*board: Board | None) -> set[str]:
+        return {n.title for n in await repository.search_by_title(["장학금"], 10, *board)}
+
+    assert await search(Board.GENERAL) == {"장학금 일반"}
+    assert await search(Board.ACADEMIC) == {"장학금 학사"}
+    assert await search() == {"장학금 일반", "장학금 학사"}
