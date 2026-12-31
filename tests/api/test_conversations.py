@@ -11,6 +11,7 @@ from app.api.dependencies import get_conversation_repository, get_session
 from app.core.clock import KST
 from app.main import app
 from app.models import Board, ChatTurn, Conversation
+from app.services.chat_service import AI_UNAVAILABLE_ANSWER
 
 NOW = datetime(2026, 12, 18, 15, 0, tzinfo=KST)
 PATH = "/api/v1/conversations"
@@ -173,24 +174,14 @@ def test_selected_board_is_passed_to_ai(client, repository, visitor, rag_client,
     assert [call[2] for call in rag_client.calls] == [board, board]
 
 
-@pytest.mark.parametrize(("board", "found"), [("general", True), ("academic", False)])
-def test_fallback_answer_uses_only_selected_board(
-    client, repository, visitor, rag_client, board, found
-):
-    rag_client.error = RuntimeError()
-
-    response = client.post(PATH, json={"question": "공모전", "board": board}, headers=visitor)
-
-    assert bool(response.json()["data"]["turn"]["sources"]) is found
-
-
-def test_ai_failure_is_saved_as_fallback_answer(start, rag_client):
+def test_ai_failure_is_saved_as_unavailable_answer(start, rag_client):
     rag_client.error = RuntimeError()
 
     response = start("공모전은 언제까지야?")
 
     assert response.status_code == 201
-    assert "교내 공모전 참가자 모집" in response.json()["data"]["turn"]["answer"]
+    turn = response.json()["data"]["turn"]
+    assert (turn["answer"], turn["sources"]) == (AI_UNAVAILABLE_ANSWER, [])
 
 
 def test_list_and_search(client, start, visitor):

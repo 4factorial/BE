@@ -15,18 +15,6 @@ class Settings(BaseSettings):
     ai_api_key: SecretStr | None = None
     ai_base_url: str | None = None
 
-    llm_api_key: SecretStr | None = None
-    llm_base_url: str | None = None
-    llm_model: str | None = None
-
-    llm_fallback_api_key: SecretStr | None = None
-    llm_fallback_base_url: str | None = None
-    llm_fallback_model: str | None = None
-
-    embedding_api_key: SecretStr | None = None
-    embedding_base_url: str | None = None
-    embedding_model: str | None = None
-
     allowed_origins: Annotated[list[str], NoDecode] = []
 
     @field_validator("database_url", mode="before")

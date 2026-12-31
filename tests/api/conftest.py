@@ -46,15 +46,6 @@ class FakeNoticeRepository:
     async def get_source_urls(self, notice_ids: Sequence[int]) -> dict[int, str]:
         return {n.id: n.source_url for n in self.notices if n.id in notice_ids}
 
-    async def search_by_title(
-        self, keywords: Sequence[str], limit: int, board: Board | None = None
-    ) -> list[Notice]:
-        return [
-            n
-            for n in self.notices
-            if any(word in n.title for word in keywords) and board in (None, n.board)
-        ][:limit]
-
 
 def make_notice(notice_id: int, title: str, end_at: datetime | None) -> Notice:
     return Notice(
