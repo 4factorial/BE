@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import Cookie, Depends, Request
+from fastapi import Cookie, Depends, Request, Response
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -120,10 +120,25 @@ def require_admin(user: CurrentUserDep) -> User:
 
 # 학생 로그인을 붙일 때는 여기서 로그인 세션을 먼저 확인해 Owner(user_id=...)를 돌려준다.
 def get_owner(
+    response: Response,
     visitor_id: Annotated[str | None, Cookie(alias=VISITOR_COOKIE, include_in_schema=False)] = None,
 ) -> Owner:
-    # 쿠키가 없으면 대화가 하나도 없는 새 방문자다. 쿠키는 첫 질문에 답할 때만 내려준다.
-    return Owner(visitor_id=_parse_visitor_id(visitor_id) or uuid4())
+    # 방문자마다 다른 응답이 프록시에 캐시되지 않게 한다.
+    response.headers["Cache-Control"] = "no-store"
+    current_id = _parse_visitor_id(visitor_id)
+    if current_id is None:
+        # 답변을 기다리는 사이 다른 탭이 새 ID를 받지 않게, 질문 전에 부르는 목록 조회부터 발급한다.
+        current_id = uuid4()
+        # 만료 시각을 주지 않아 브라우저를 닫으면 사라진다.
+        response.set_cookie(
+            VISITOR_COOKIE,
+            str(current_id),
+            path="/api",
+            secure=True,
+            httponly=True,
+            samesite="lax",
+        )
+    return Owner(visitor_id=current_id)
 
 
 def _parse_visitor_id(value: str | None) -> UUID | None:

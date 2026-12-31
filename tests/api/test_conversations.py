@@ -1,6 +1,8 @@
+import asyncio
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -235,8 +237,8 @@ def browser(client, repository):
     return TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
 
 
-def test_first_question_issues_session_cookie_used_by_next_requests(browser):
-    response = browser.post(PATH, json={"question": "첫 질문"})
+def test_first_list_issues_session_cookie_used_by_next_requests(browser):
+    response = browser.get(PATH)
 
     cookie = response.headers["set-cookie"]
     visitor_id = response.cookies["visitor_id"]
@@ -245,13 +247,41 @@ def test_first_question_issues_session_cookie_used_by_next_requests(browser):
     assert all(part in cookie for part in ("HttpOnly", "Secure", "SameSite=lax", "Path=/api"))
     assert "max-age" not in cookie.lower() and "expires" not in cookie.lower()
 
-    path = f"{PATH}/{response.json()['data']['id']}"
-    assert browser.get(PATH).json()["data"]["totalElements"] == 1
+    started = browser.post(PATH, json={"question": "첫 질문"})
+    path = f"{PATH}/{started.json()['data']['id']}"
+    listed = browser.get(PATH)
+    assert listed.json()["data"]["totalElements"] == 1
     assert browser.get(f"{path}/turns").status_code == 200
-    second = browser.post(PATH, json={"question": "다른 방"})
-    assert second.cookies["visitor_id"] == visitor_id
-    assert browser.get(PATH).json()["data"]["totalElements"] == 2
     assert browser.delete(path).status_code == 204
+    for later in (started, listed):
+        assert "set-cookie" not in later.headers
+    for each in (response, started, listed):
+        assert each.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.anyio
+async def test_two_tabs_asking_first_question_at_once_share_conversations(
+    client, repository, rag_client
+):
+    rag_client.delay_seconds = 0.05
+    # 쿠키 저장소가 하나인 클라이언트로 같은 브라우저의 두 탭을 흉내 낸다.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://testserver"
+    ) as browser:
+        await asyncio.gather(browser.get(PATH), browser.get(PATH))
+        responses = await asyncio.gather(
+            browser.post(PATH, json={"question": "첫째 탭"}),
+            browser.post(PATH, json={"question": "둘째 탭"}),
+        )
+        listed = await browser.get(PATH)
+        turns = [
+            await browser.get(f"{PATH}/{response.json()['data']['id']}/turns")
+            for response in responses
+        ]
+
+    assert [response.status_code for response in responses] == [201, 201]
+    assert listed.json()["data"]["totalElements"] == 2
+    assert [response.status_code for response in turns] == [200, 200]
 
 
 @pytest.mark.parametrize(
@@ -271,12 +301,12 @@ def test_without_valid_cookie_nothing_is_visible(client, start, headers):
     for response in (listed, found):
         assert response.status_code == 200
         assert response.json()["data"]["content"] == []
-        assert "set-cookie" not in response.headers
+        assert "visitor_id" in response.cookies
     assert client.get(f"{path}/turns", headers=headers).status_code == 404
     assert client.delete(path, headers=headers).status_code == 404
 
 
-def test_invalid_cookie_is_replaced_on_first_question(client, repository):
+def test_first_question_without_valid_cookie_also_issues_cookie(client, repository):
     response = client.post(PATH, json={"question": "질문"}, headers={"Cookie": "visitor_id=abc"})
 
     assert response.status_code == 201

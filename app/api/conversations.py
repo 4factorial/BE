@@ -1,10 +1,10 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Path, Query, Response
+from fastapi import APIRouter, Path, Query
 from pydantic import StringConstraints
 
-from app.api.dependencies import VISITOR_COOKIE, ConversationServiceDep, NowDep, OwnerDep
+from app.api.dependencies import ConversationServiceDep, NowDep, OwnerDep
 from app.schemas.common import BaseResponse, Page
 from app.schemas.conversation import (
     ChatTurnResponse,
@@ -26,22 +26,11 @@ router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
 @router.post("", status_code=201)
 async def start_conversation(
     request: QuestionRequest,
-    response: Response,
     owner: OwnerDep,
     service: ConversationServiceDep,
     now: NowDep,
 ) -> BaseResponse[StartedConversation]:
-    conversation = await service.start(owner, request.question, now)
-    # 만료 시각을 주지 않아 브라우저를 닫으면 사라진다.
-    response.set_cookie(
-        VISITOR_COOKIE,
-        str(owner.visitor_id),
-        path="/api",
-        secure=True,
-        httponly=True,
-        samesite="lax",
-    )
-    return BaseResponse(data=conversation)
+    return BaseResponse(data=await service.start(owner, request.question, now))
 
 
 @router.get("")
