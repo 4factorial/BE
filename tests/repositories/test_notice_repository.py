@@ -6,13 +6,13 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import KST
-from app.models import AnalysisRecord, Board, CrawlNotice
+from app.models import AnalysisRecord, CrawlNotice
 from app.repositories.notice_repository import (
     NoticeRepository,
     extract_attachment_text,
     to_notice,
 )
-from app.services.analysis_service import AnalysisService
+from app.services.notice_registration_service import NoticeRegistrationService
 
 
 def make_crawled(seq: int, title: str = "공모전", **values: Any) -> CrawlNotice:
@@ -74,7 +74,9 @@ def test_attachment_text_skips_failed_attachments():
 async def save_and_register(session: AsyncSession, *notices: CrawlNotice) -> int:
     session.add_all(notices)
     await session.commit()
-    return await AnalysisService(session, NoticeRepository(session)).register_new_notices()
+    return await NoticeRegistrationService(
+        session, NoticeRepository(session)
+    ).register_new_notices()
 
 
 @pytest.mark.anyio
@@ -120,49 +122,5 @@ async def test_hidden_notices_never_appear(session):
     assert await repository.register_new() == 0
     assert await repository.count() == 1
     assert [n.title for n in await repository.list_recent(0, 10)] == ["공모전 확인 필요"]
-    assert [n.title for n in await repository.search_by_title(["공모전"], 10)] == [
-        "공모전 확인 필요"
-    ]
     assert list((await repository.get_source_urls(ids)).values()) == ["https://example.com/1"]
     assert [notice_id for notice_id in ids if await repository.get(notice_id)] == [min(ids)]
-
-
-@pytest.mark.anyio
-async def test_search_finds_unregistered_notices_and_escapes_wildcards(session):
-    session.add_all(
-        [
-            make_crawled(1, "교내 공모전"),
-            make_crawled(2, "공모전", published_at="2026-12-09"),
-            make_crawled(3, "장학금"),
-        ]
-    )
-    await session.flush()
-    repository = NoticeRepository(session)
-
-    found = await repository.search_by_title(["교내", "공모전"], 10)
-
-    assert [(notice.id, notice.title) for notice in found] == [
-        (None, "교내 공모전"),
-        (None, "공모전"),
-    ]
-    assert await repository.search_by_title(["%"], 10) == []
-    assert await repository.search_by_title([], 10) == []
-
-
-@pytest.mark.anyio
-async def test_search_is_limited_to_selected_board(session):
-    session.add_all(
-        [
-            make_crawled(1, "장학금 일반"),
-            make_crawled(2, "장학금 학사", notice_id="academic:2", category="academic"),
-        ]
-    )
-    await session.flush()
-    repository = NoticeRepository(session)
-
-    async def search(*board: Board | None) -> set[str]:
-        return {n.title for n in await repository.search_by_title(["장학금"], 10, *board)}
-
-    assert await search(Board.GENERAL) == {"장학금 일반"}
-    assert await search(Board.ACADEMIC) == {"장학금 학사"}
-    assert await search() == {"장학금 일반", "장학금 학사"}
