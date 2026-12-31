@@ -43,13 +43,18 @@ class ConversationRepository:
         )
         return await self._session.scalar(statement) is not None
 
-    async def set_bookmark(
-        self, owner: Owner, conversation_id: UUID, is_bookmarked: bool
+    async def update(
+        self,
+        owner: Owner,
+        conversation_id: UUID,
+        title: str | None = None,
+        is_bookmarked: bool | None = None,
     ) -> Conversation | None:
+        changes = {"title": title, "is_bookmarked": is_bookmarked}
         statement = (
             update(Conversation)
             .where(Conversation.id == conversation_id, _is_owned_by(owner))
-            .values(is_bookmarked=is_bookmarked)
+            .values({name: value for name, value in changes.items() if value is not None})
             .returning(Conversation)
         )
         return await self._session.scalar(statement)

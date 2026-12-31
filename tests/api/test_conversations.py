@@ -59,10 +59,13 @@ class FakeConversationRepository:
         self.conversations.append(conversation)
         return conversation
 
-    async def set_bookmark(self, owner, conversation_id, is_bookmarked):
+    async def update(self, owner, conversation_id, title=None, is_bookmarked=None):
         for conversation in self._owned(owner):
             if conversation.id == conversation_id:
-                conversation.is_bookmarked = is_bookmarked
+                if title is not None:
+                    conversation.title = title
+                if is_bookmarked is not None:
+                    conversation.is_bookmarked = is_bookmarked
                 return conversation
         return None
 
@@ -307,6 +310,54 @@ def test_other_visitor_cannot_bookmark_or_see_bookmarks(client, start, visitor):
     assert client.get(f"{PATH}/bookmarks", headers=other).json()["data"]["content"] == []
     own = client.get(f"{PATH}/bookmarks", headers=visitor).json()["data"]
     assert own["totalElements"] == 1
+
+
+def test_title_can_be_changed(client, start, visitor, session):
+    renamed, other = (start(title).json()["data"]["id"] for title in ("이전 제목", "다른 방"))
+    before = client.get(PATH, headers=visitor).json()["data"]["content"]
+    client.patch(f"{PATH}/{renamed}", json={"isBookmarked": True}, headers=visitor)
+    commits = session.commits
+
+    response = client.patch(
+        f"{PATH}/{renamed}", json={"title": "  장학금\n 정리 "}, headers=visitor
+    )
+
+    assert response.status_code == 200
+    changed = next(c for c in before if c["id"] == renamed)
+    assert response.json()["data"] == changed | {"title": "장학금 정리", "isBookmarked": True}
+    assert session.commits == commits + 1
+    listed = client.get(PATH, headers=visitor).json()["data"]["content"]
+    assert [(c["id"], c["title"]) for c in listed] == [
+        (other, "다른 방"),
+        (renamed, "장학금 정리"),
+    ]
+
+
+def test_title_and_bookmark_can_be_changed_together(client, start, visitor):
+    path = f"{PATH}/{start().json()['data']['id']}"
+
+    both = client.patch(path, json={"title": "가" * 50, "isBookmarked": True}, headers=visitor)
+    bookmark_only = client.patch(path, json={"isBookmarked": False}, headers=visitor)
+
+    data = both.json()["data"]
+    assert (data["title"], data["isBookmarked"]) == ("가" * 50, True)
+    data = bookmark_only.json()["data"]
+    assert (data["title"], data["isBookmarked"]) == ("가" * 50, False)
+
+
+def test_other_visitor_cannot_change_title(client, start, visitor):
+    conversation_id = start("원래 제목").json()["data"]["id"]
+
+    response = client.patch(
+        f"{PATH}/{conversation_id}",
+        json={"title": "바꾼 제목"},
+        headers={"Cookie": f"visitor_id={uuid4()}"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "COMMON_NOT_FOUND"
+    listed = client.get(PATH, headers=visitor).json()["data"]["content"]
+    assert [c["title"] for c in listed] == ["원래 제목"]
 
 
 def test_delete_conversation(client, start, visitor, session):
@@ -559,7 +610,14 @@ def test_failed_first_question_does_not_issue_cookie(client, repository):
         ("GET", "/abc/turns", None, "/conversationId"),
         ("GET", "/bookmarks?size=101", None, "/size"),
         ("PATCH", "/abc", {"isBookmarked": True}, "/conversationId"),
-        ("PATCH", f"/{uuid4()}", {}, "/isBookmarked"),
+        ("PATCH", f"/{uuid4()}", {}, ""),
+        ("PATCH", f"/{uuid4()}", {"titel": "제목"}, ""),
+        ("PATCH", f"/{uuid4()}", {"title": None}, "/title"),
+        ("PATCH", f"/{uuid4()}", {"title": 1}, "/title"),
+        ("PATCH", f"/{uuid4()}", {"title": " \n "}, "/title"),
+        ("PATCH", f"/{uuid4()}", {"title": "가" * 51}, "/title"),
+        ("PATCH", f"/{uuid4()}", {"title": "제목\x00"}, "/title"),
+        ("PATCH", f"/{uuid4()}", {"title": None, "isBookmarked": True}, "/title"),
         ("PATCH", f"/{uuid4()}", {"isBookmarked": None}, "/isBookmarked"),
         ("PATCH", f"/{uuid4()}", {"isBookmarked": "true"}, "/isBookmarked"),
     ],
@@ -569,6 +627,20 @@ def test_invalid_input_returns_422(client, repository, visitor, method, path, js
 
     assert response.status_code == 422
     assert [e["pointer"] for e in response.json()["data"]] == [pointer]
+
+
+@pytest.mark.parametrize(
+    ("title", "code", "detail"),
+    [
+        (" ", "too_short", "1자 이상이어야 합니다."),
+        ("가" * 51, "too_long", "50자 이하여야 합니다."),
+        (1, "invalid_type", "문자열이어야 합니다."),
+    ],
+)
+def test_invalid_title_explains_reason(client, repository, visitor, title, code, detail):
+    response = client.patch(f"{PATH}/{uuid4()}", json={"title": title}, headers=visitor)
+
+    assert response.json()["data"] == [{"pointer": "/title", "code": code, "detail": detail}]
 
 
 def test_database_down_returns_503(client_without_database, visitor):

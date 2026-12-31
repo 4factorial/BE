@@ -15,10 +15,13 @@ from app.repositories.conversation_repository import (
 )
 from app.schemas.chat import ChatResponse
 from app.schemas.common import CursorPage, Page
-from app.schemas.conversation import ChatTurnResponse, ConversationSummary, StartedConversation
+from app.schemas.conversation import (
+    TITLE_MAX_LENGTH,
+    ChatTurnResponse,
+    ConversationSummary,
+    StartedConversation,
+)
 from app.services.chat_service import ChatService
-
-TITLE_MAX_LENGTH = 50
 
 
 class ConversationService:
@@ -108,10 +111,16 @@ class ConversationService:
             total_pages=-(-total // size),
         )
 
-    async def set_bookmark(
-        self, owner: Owner, conversation_id: UUID, is_bookmarked: bool
+    async def update(
+        self,
+        owner: Owner,
+        conversation_id: UUID,
+        title: str | None = None,
+        is_bookmarked: bool | None = None,
     ) -> ConversationSummary:
-        conversation = await self._conversations.set_bookmark(owner, conversation_id, is_bookmarked)
+        conversation = await self._conversations.update(
+            owner, conversation_id, title, is_bookmarked
+        )
         if conversation is None:
             raise _conversation_not_found()
         await self._session.commit()

@@ -10,9 +10,9 @@ from app.api.dependencies import ConversationServiceDep, NowDep, OwnerDep
 from app.core.exceptions import RequestCancelledError
 from app.schemas.common import BaseResponse, CursorPage, Page
 from app.schemas.conversation import (
-    BookmarkRequest,
     ChatTurnResponse,
     ConversationSummary,
+    ConversationUpdateRequest,
     QuestionRequest,
     StartedConversation,
 )
@@ -78,14 +78,14 @@ async def list_bookmarks(
 
 
 @router.patch("/{conversationId}")
-async def update_bookmark(
+async def update_conversation(
     conversation_id: ConversationId,
-    request: BookmarkRequest,
+    request: ConversationUpdateRequest,
     owner: OwnerDep,
     service: ConversationServiceDep,
 ) -> BaseResponse[ConversationSummary]:
     return BaseResponse(
-        data=await service.set_bookmark(owner, conversation_id, request.is_bookmarked)
+        data=await service.update(owner, conversation_id, request.title, request.is_bookmarked)
     )
 
 
